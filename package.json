@@ -1,0 +1,63 @@
+{
+  "name": "gradingapp",
+  "version": "1.0.0",
+  "description": "app to make grading easier",
+  "main": "dist-electron/src/main/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json && vite build",
+    "test": "vitest run",
+    "start": "electron .",
+    "dist": "npm run build && electron-builder"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kyle1698/gradingApp.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/kyle1698/gradingApp/issues"
+  },
+  "homepage": "https://github.com/kyle1698/gradingApp#readme",
+  "dependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "electron": "^35.7.5",
+    "electron-builder": "^25.1.8",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "vitest": "^3.2.7"
+  },
+  "build": {
+    "appId": "com.gradingapp.app",
+    "productName": "gradingApp",
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "mac": {
+      "target": "dmg"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "target": "AppImage"
+    }
+  },
+  "allowScripts": {
+    "electron@35.7.5": true,
+    "esbuild@0.25.12": true
+  }
+}
