@@ -35,6 +35,8 @@ Offline Electron + React/TypeScript desktop app for manual grading: course → a
 
 The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Support for other apps (Canvas etc.) comes later as per-app translators on both ends, submission import and gradebook export. Don't put app-specific formats in the core.
 
+The README's Roadmap lists ideas for much later. Don't build toward them unless the user asks.
+
 ## Rules
 
 - `student_id` is always a **string** — never parse as a number (leading zeros). Match by exact filename stem, case-insensitively; flag duplicates/unmatched, never guess. Submission matching lives in `src/core/submissions.ts` and covers every class linked to the assignment, whichever class is selected; Canvas-style file names need a translator in front of it.

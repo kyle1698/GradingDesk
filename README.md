@@ -37,6 +37,14 @@ Grades are in `<workspace>/<course>/gradebook.csv`: each question's points, plus
 - Student PDFs must be the same worksheet as the key, with pages in the same order. If the page count differs, you grade from full pages.
 - Tilted, skewed, upside-down and mildly curled scans are straightened to match the key. When the app isn't sure, it shows the whole page and says so.
 
+## Roadmap
+
+Ideas for later, not started yet:
+
+- **Grading assistant:** suggests a score for each answer using computer vision, with no AI chatbot involved. The teacher still approves every score.
+- **Assignment templates:** type in the problems and get a worksheet to print, spaced so it's easy to grade in GradingDesk.
+- **Version generator:** make several versions of an assignment from one key by varying the questions, each with its own key.
+
 ## Develop
 
 ```sh
