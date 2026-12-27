@@ -6,6 +6,7 @@ import { Aligner, type Fits } from './aligner';
 import { GradeFormatDialog, SectionDialog } from './GradeFormatDialog';
 import { COURSE_LEVEL, Gradebook, type OpenScore, type Place } from './Gradebook';
 import type { GradebookView } from '../core/finalGrades';
+import { SectionTag } from './SectionTag';
 import { Viewer, type Tool, type View } from './Viewer';
 import type { Stroke } from '../core/marks';
 import type { GradeFormat } from '../core/gradeFormat';
@@ -434,7 +435,7 @@ export default function App() {
   const canUpload = !uploading && linked.length > 0;
   const keyProblem = !hasKeyPdf ? 'Upload a key first.' : !questions.length ? 'Draw a box around each question on the key first.' : noPoints.length ? `Give every question points first (${noPoints.join(', ')}).` : held ? 'Confirm or discard your question changes first.' : !keyPages ? "The key isn't loaded yet." : questions.some(x => x.page > keyPages) ? "Some boxes are on pages this key doesn't have. Delete them or replace the key." : '';
   const classProblem = !linked.length ? 'Link a class with the green + first.' : className && !linkedNames.has(className) ? `${className} isn't linked to ${assignment}. Use the green + to link it.` : '';
-  const whyNot = keyProblem || classProblem;
+  const whyNot = keyProblem || classProblem, keyReady = !keyProblem && saveState !== 'Save failed';
   const canGrade = !whyNot && !uploading;
   const gradeOrder = linked.map(l => l.name).sort((a, b) => Number(b === className) - Number(a === className)); // selected class first, then the rest
   // Line pages up ahead of time, once the key is ready.
@@ -486,6 +487,7 @@ export default function App() {
     if (formatFor!.isNew) void attempt(async () => setCourses(await invoke('course:list'))); else if (name === course) { setFormat(f); if (view === 'gradebook') void loadGrades(name); }
     setFormatFor(null); return null;
   };
+  const sectionTag = (a: string) => { const section = format?.assignments[a]?.section; return section && format!.sections.length > 1 && <SectionTag name={section} sections={format!.sections} />; };
   const createInSection = async (section: string) => {
     try { await invoke('assignment:create', course, sectionFor, section); } catch (e) { return errorText(e); }
     setSectionFor(''); void attempt(() => loadCourse(course)); return null;
@@ -522,7 +524,7 @@ export default function App() {
     </header>
     {issues.length > 0 && <div className="banner issues"><ul>{issues.map(i => <li key={i}>{i}</li>)}</ul><button aria-label="Dismiss issues" onClick={() => setIssues([])}>✕</button></div>}
     {shared.length > 0 && <div className="banner issues"><ul>{shared.map(s => <li key={s.classes.join("/")}>Student ID(s) {s.ids.join(", ")} in more than one class: {s.classes.join(', ')}. A student can only be in one class per course, so delete the extra class or import a corrected list.</li>)}</ul></div>}
-    {view === 'gradebook' && <Gradebook data={grades ?? { assignments: [], students: [], problem: null, former: 0, finalCurve: null }} course={grades ? course : ''} courses={courses} place={place} setPlace={p => visit({ view: 'gradebook', course, place: p })}
+    {view === 'gradebook' && <Gradebook data={grades ?? { sections: [], assignments: [], students: [], problem: null, former: 0, finalCurve: null }} course={grades ? course : ''} courses={courses} place={place} setPlace={p => visit({ view: 'gradebook', course, place: p })}
       onCourse={c => visit({ view: 'gradebook', course: c, place: COURSE_LEVEL })} onFormat={() => editFormat(course)} onOpen={score => visit({ view: 'grading', course, place, score })} onCurve={setCurve} />}
     <div className={`grading-view ${view === 'grading' ? '' : 'hidden'}`}>
     <div className="navigator" ref={navRef} style={{ height: layout.navHeight }}>
@@ -542,7 +544,7 @@ export default function App() {
         onRename={(from, to) => change(async () => { await invoke('class:rename', course, from, to); clearBulk(); await loadCourse(course); await loadAssignment(course, assignment); if (from === className) await showClass(to); })}
         extra={<>{assignment && toLink.length > 0 && <button onClick={() => link(toLink)}>Link {toLink.length}</button>}{assignment && toUnlink.length > 0 && <button onClick={() => unlink(toUnlink)}>Unlink {toUnlink.length}</button>}</>} />
       <div className="col-handle" onMouseDown={dragColumn(1)} />
-      <Column title="Assignments" createLabel="assignment" items={assignments} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course}
+      <Column title="Assignments" createLabel="assignment" items={assignments} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course} badge={sectionTag}
         onSelect={a => change(() => showAssignment(a))}
         onCreate={n => format && format.sections.length > 1 ? setSectionFor(n) : attempt(async () => { await invoke('assignment:create', course, n); await loadCourse(course); })}
         onDelete={n => { if (confirm(`Move assignment ${n} and its grades to the trash?`)) void change(async () => { await invoke('assignment:delete', course, n); await loadCourse(course); if (n === assignment) await showAssignment(''); }); }}
@@ -555,11 +557,12 @@ export default function App() {
     </div>
     <div className="nav-divider" onMouseDown={dragHeight} />
     {assignment && <div className="assignment-bar">
-      <h3>{assignment}</h3>
+      <h3>{assignment}{sectionTag(assignment)}</h3>
       <div className="bar-group">
         <div className="bar-row"><h4>Key</h4>
-          {keyDone ? <span><span className={keyProblem ? '' : 'ok'}>✓</span> {questions.length} question(s) · Total points {totalMax} · {keyPages} page(s)</span> : <span className="badge warn">{hasKeyPdf ? 'Not finished' : 'No key yet'}</span>}
-          {saveState && <span className={`badge ${saveState === 'Saved' && !keyProblem ? 'done' : ''}`}>{saveState === 'Saved' && !keyDone ? 'Draft saved' : saveState}</span>}</div>
+          {hasKeyPdf && !keyPages ? <span className="badge">Loading…</span> : keyReady ? <span className="badge done">Ready</span> : <span className="badge not-ready" title={keyProblem || undefined}>Not ready</span>}
+          {keyDone && <span>{questions.length} question(s) · Total points {totalMax} · {keyPages} page(s)</span>}
+          {saveState && saveState !== 'Saved' && <span className={`badge ${saveState === 'Save failed' ? 'not-ready' : ''}`}>{saveState}</span>}</div>
         <div className="bar-row">
           <button onClick={uploadKey}>{hasKeyPdf ? 'Replace key PDF' : 'Upload key PDF'}</button>
           <button disabled={!hasKeyPdf || (keyOpen && !grading)} onClick={() => change(async () => { setDrawMode(null); setKeyOpen(true); })}>Edit key</button>

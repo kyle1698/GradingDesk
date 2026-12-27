@@ -12,7 +12,7 @@ export interface AssignmentInfo { name: string; section: string | null; missingA
 export interface Score { status: Status; points: Record<string, string>; recheck: string[]; done: number; earned: number; curved: number | null; counts: { earned: number; max: number } | null } // curved: percent after the assignment's curve, null if it has none. counts: what goes into the final grade
 export interface SectionGrade { name: string; weight: number; percent: number | null }
 export interface StudentGrades { className: string; student_id: string; name: string; scores: Record<string, Score>; sections: SectionGrade[]; uncurved: number | null; final: number | null } // uncurved: the final before the curve on final grades
-export interface GradebookView { assignments: AssignmentInfo[]; students: StudentGrades[]; problem: string | null; former: number; finalCurve: Curve | null } // problem: why there are no final grades. former: students with grades who left the class list
+export interface GradebookView { sections: Section[]; assignments: AssignmentInfo[]; students: StudentGrades[]; problem: string | null; former: number; finalCurve: Curve | null } // problem: why there are no final grades. former: students with grades who left the class list
 
 export const percentOf = (earned: number, max: number): number | null => max > 0 ? earned / max * 100 : null;
 export const mean = (values: number[]): number | null => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
@@ -31,7 +31,8 @@ export function finalPercent(sections: SectionGrade[]): number | null {
 export const hasGradedWork = (s: StudentGrades): boolean => s.uncurved !== null && Object.values(s.scores).some(x => x.status === 'Graded');
 
 export function buildGradebook(book: CourseBook, format: GradeFormat | null, classes: { name: string; entries: ManifestEntry[] }[], handedIn: (className: string, student_id: string, assignment: string) => boolean): GradebookView {
-  const assignments: AssignmentInfo[] = [...book.order].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map(name => {
+  const sections = format?.sections ?? [], place = (a: string) => { const i = sections.findIndex(s => s.name === format?.assignments[a]?.section); return i < 0 ? sections.length : i; };
+  const assignments: AssignmentInfo[] = [...book.order].sort((a, b) => place(a) - place(b) || a.localeCompare(b, 'en', { numeric: true })).map(name => { // grouped by section
     const { questions, key } = book.defs[name], rule = format?.assignments[name];
     const finished = questions.length > 0 && !questionsWithoutPoints(questions, key.maxPoints).length;
     return { name, section: rule?.section ?? null, missingAs: rule?.missingAs ?? null, curve: rule?.curve ?? null, questions: questions.map(q => ({ id: q.id, max: key.maxPoints[q.id] ?? null })), max: finished ? Math.round(questions.reduce((s, q) => s + key.maxPoints[q.id], 0) * 100) / 100 : null };
@@ -58,7 +59,7 @@ export function buildGradebook(book: CourseBook, format: GradeFormat | null, cla
     done.forEach((s, i) => Object.assign(s.scores[a.name], { curved: curved[i], counts: { earned: a.max! * curved[i] / 100, max: a.max! } }));
   }
   if (!problem) for (const s of students) {
-    s.sections = format!.sections.map(x => ({ name: x.name, weight: x.weight, percent: sectionPercent(x, assignments.filter(a => a.section === x.name).map(a => s.scores[a.name].counts).filter(c => c !== null)) }));
+    s.sections = sections.map(x => ({ name: x.name, weight: x.weight, percent: sectionPercent(x, assignments.filter(a => a.section === x.name).map(a => s.scores[a.name].counts).filter(c => c !== null)) }));
     s.uncurved = s.final = finalPercent(s.sections);
   }
   const finalCurve = format?.finalCurve ?? null;
@@ -66,5 +67,5 @@ export function buildGradebook(book: CourseBook, format: GradeFormat | null, cla
     const graded = students.filter(hasGradedWork), curved = curveScores(graded.map(s => ({ className: s.className, percent: s.uncurved! })), finalCurve);
     graded.forEach((s, i) => { s.final = curved[i]; });
   }
-  return { assignments, students, problem, former: rows.size, finalCurve };
+  return { sections, assignments, students, problem, former: rows.size, finalCurve };
 }

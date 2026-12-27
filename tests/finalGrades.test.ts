@@ -45,6 +45,10 @@ describe('final grades', () => {
     applyKey(c.book, 'hw1', [q('q1'), q('q2')], { maxPoints: { q1: 10, q2: 5 } }); expect(ann().scores.hw1).toMatchObject({ status: 'Partly graded', done: 1, counts: null }); expect(ann().final).toBeNull();
     applyKey(c.book, 'hw1', [q('q1')], { maxPoints: {} }); expect(c.view().assignments[0].max).toBeNull(); expect(ann().scores.hw1.counts).toBeNull();
   });
+  it('groups assignments by section, in the order of the sections', () => {
+    const c = course({ a: { max: 10, section: 'Tests' }, hw10: { max: 10, section: 'Homework' }, hw2: { max: 10, section: 'Homework' } }, HW_TESTS); expect(c.view().assignments.map(a => a.name)).toEqual(['hw2', 'hw10', 'a']);
+    const { a: _, ...rest } = c.format.assignments; expect(c.view({ ...c.format, assignments: { hw10: rest.hw10 } }).assignments.map(a => a.name)).toEqual(['hw10', 'a', 'hw2']); expect(c.view(null).sections).toEqual([]);
+  });
   it('says why there is no final grade, and keeps showing scores', () => {
     const c = course({ hw1: { max: 10, score: 8, section: 'Homework' } }, HW_TESTS);
     expect(c.view(null)).toMatchObject({ problem: 'Choose how final grades are worked out.' }); const v = c.view({ ...c.format, assignments: {} }); expect(v.problem).toBe('Pick a section for hw1.'); expect(v.students[0].final).toBeNull(); expect(v.students[0].scores.hw1.earned).toBe(8);
