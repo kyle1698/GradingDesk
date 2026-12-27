@@ -2,7 +2,7 @@
 import { Fragment, type ReactNode } from 'react';
 import { mean, percentOf, type AssignmentInfo, type GradebookView, type Score, type StudentGrades } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
-import { CurveBadge } from './CurveFields';
+import { badgeText, CurveBadge } from './CurveFields';
 import { SectionTag, sectionClass } from './SectionTag';
 import { CurvePage } from './CurvePage';
 
@@ -22,18 +22,21 @@ export function Gradebook({ data, course, courses, place, setPlace, onCourse, on
   const open = (s: StudentGrades, a: AssignmentInfo, question?: string) => onOpen({ className: s.className, student_id: s.student_id, assignment: a.name, question });
   const nameCell = (s: StudentGrades) => <><td>{s.className}</td><th scope="row"><button className="link" onClick={() => setPlace({ ...place, student: idOf(s) })}>{s.student_id} {s.name}</button></th></>;
   const shared = { students, open, nameCell };
+  // What the page shows, whether it was picked here or clicked in a table. A student is only listed while open.
+  const badge = (curve: Curve | null) => curve ? { className: `curve-${curve.kind}`, 'data-badge': badgeText(curve) } : {};
+  const show = (assignment: string) => setPlace({ ...place, assignment, student: '' });
   return <main className="gradebook">
     <div className="bar-row">
       <select aria-label="Course" value={course} onChange={e => onCourse(e.target.value)}><option value="" disabled>Select a course</option>{courses.map(c => <option key={c}>{c}</option>)}</select>
       {course && <><select aria-label="Class" value={place.cls} onChange={e => setPlace({ ...place, cls: e.target.value })}><option value="">All classes</option>{classes.map(c => <option key={c}>{c}</option>)}</select>
-        <button onClick={onFormat}>Grade settings</button>
-        {(assignment || student) && <button onClick={() => setPlace({ ...COURSE_LEVEL, cls: place.cls, chart: place.chart && !student })}>All assignments</button>}
-        {!student && <span className="tools" role="tablist">{[false, true].map(c => <button key={String(c)} role="tab" aria-selected={c === place.chart} className={c === place.chart ? 'on' : ''} onClick={() => { if (c !== place.chart) setPlace({ ...place, chart: c }); }}>{c ? 'Distribution & Curves' : 'Table'}</button>)}</span>}</>}
+        <label>Show <select aria-label="Show" className="badges" value={student ? place.student : assignment?.name ?? ''} onChange={e => show(e.target.value)}><option value="" {...badge(data.finalCurve)}>Full course</option>{data.assignments.map(x => <option key={x.name} value={x.name} {...badge(x.curve)}>{x.name}</option>)}{student && <option value={place.student}>{student.student_id} {student.name}</option>}</select></label>
+        <span className="tools" role="tablist">{[false, true].map(c => <button key={String(c)} role="tab" aria-selected={c === (place.chart && !student)} className={c === (place.chart && !student) ? 'on' : ''} disabled={c && !!student} title={c && student ? 'Show the full course or an assignment to see its distribution' : undefined} onClick={() => { if (c !== place.chart) setPlace({ ...place, chart: c }); }}>{c ? 'Distribution & Curves' : 'Table'}</button>)}</span>
+        <button onClick={onFormat}>Grade settings</button></>}
     </div>
     {course && <>
       {data.problem && <p className="notice">No final grades yet: {data.problem} <button onClick={onFormat}>Open grade settings</button></p>}
       {student ? <StudentPage s={student} data={data} open={open} onAssignment={a => setPlace({ ...place, student: '', assignment: a, chart: false })} />
-        : place.chart ? <CurvePage data={data} a={assignment} classes={classes} shown={place.cls ? [place.cls] : classes} onCurve={onCurve} onPick={name => setPlace({ ...place, assignment: name })} />
+        : place.chart ? <CurvePage data={data} a={assignment} classes={classes} shown={place.cls ? [place.cls] : classes} onCurve={onCurve} />
         : assignment ? <AssignmentPage a={assignment} sections={data.sections} {...shared} />
         : <CoursePage data={data} {...shared} onAssignment={a => setPlace({ ...place, assignment: a })} />}
       {data.former > 0 && <p className="muted">{data.former} student(s) with grades are no longer in a class list, so they aren't shown.</p>}

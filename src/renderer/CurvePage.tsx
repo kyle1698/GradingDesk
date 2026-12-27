@@ -3,18 +3,16 @@
 import { useState } from 'react';
 import { curveBoosts, curveScores, type Curve } from '../core/curve';
 import { hasGradedWork, mean, percentOf, type AssignmentInfo, type GradebookView } from '../core/finalGrades';
-import { badgeText, CurveFields, draftProblem, toCurve, toDraft } from './CurveFields';
+import { CurveFields, draftProblem, toCurve, toDraft } from './CurveFields';
 import { Distribution, type Group } from './Distribution';
 
 type Save = (assignment: string | null, curve: Curve | null) => Promise<boolean>;
-type Props = { data: GradebookView; a?: AssignmentInfo; classes: string[]; shown: string[]; onPick: (assignment: string) => void; onCurve: Save };
+type Props = { data: GradebookView; a?: AssignmentInfo; classes: string[]; shown: string[]; onCurve: Save };
 const asSaved = (c: Curve | null) => JSON.stringify(c && [c.kind, c.amount, !!c.lump, !!c.over100]);
 
 export function CurvePage(props: Props) {
-  const { data, a, onPick } = props, saved = a ? a.curve : data.finalCurve;
-  const badge = (curve: Curve | null) => curve ? { className: `curve-${curve.kind}`, 'data-badge': badgeText(curve) } : {};
-  return <><div className="bar-row"><label>Show <select aria-label="Show" className="badges" value={a?.name ?? ''} onChange={e => onPick(e.target.value)}><option value="" {...badge(data.finalCurve)}>Full course</option>{data.assignments.map(x => <option key={x.name} value={x.name} {...badge(x.curve)}>{x.name}</option>)}</select></label></div>
-    <CurveView key={JSON.stringify([a?.name, saved])} {...props} saved={saved} /></>;
+  const { data, a } = props, saved = a ? a.curve : data.finalCurve;
+  return <CurveView key={JSON.stringify([a?.name, saved])} {...props} saved={saved} />;
 }
 
 function CurveView({ data, a, classes, shown, onCurve, saved }: Props & { saved: Curve | null }) {
