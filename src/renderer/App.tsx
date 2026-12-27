@@ -9,6 +9,7 @@ import type { GradebookView } from '../core/finalGrades';
 import { Viewer, type Tool, type View } from './Viewer';
 import type { Stroke } from '../core/marks';
 import type { GradeFormat } from '../core/gradeFormat';
+import type { Curve } from '../core/curve';
 import { locate, placer } from '../core/align';
 import { useLayout } from './layout';
 import { Column } from './Column';
@@ -478,7 +479,7 @@ export default function App() {
     let i = trail.at + by; while (trail.stops[i] && trail.stops[i].course && !courses.includes(trail.stops[i].course)) i += by; return trail.stops[i] ? i : null;
   };
   const step = (by: 1 | -1) => { const i = stepTo(by); if (i !== null && !document.querySelector('dialog[open]')) void visit(trail.stops[i], i); };
-  const setMissingRule = (names: string[], percent: number | null) => attempt(async () => { await invoke('course:set-missing', course, names, percent); setFormat(await invoke('course:format', course)); await loadGrades(course); });
+  const setCurve = (assignment: string | null, curve: Curve | null) => attempt(async () => { await invoke('course:set-curve', course, assignment, curve); setFormat(await invoke('course:format', course)); await loadGrades(course); });
   const editFormat = (n: string) => attempt(async () => setFormatFor({ course: n, isNew: false, format: await invoke('course:format', n), assignments: await invoke('assignment:list', n) }));
   const saveFormat = async (name: string, f: GradeFormat) => {
     try { await invoke(formatFor!.isNew ? 'course:create' : 'course:set-format', name, f); } catch (e) { return errorText(e); }
@@ -521,14 +522,14 @@ export default function App() {
     </header>
     {issues.length > 0 && <div className="banner issues"><ul>{issues.map(i => <li key={i}>{i}</li>)}</ul><button aria-label="Dismiss issues" onClick={() => setIssues([])}>✕</button></div>}
     {shared.length > 0 && <div className="banner issues"><ul>{shared.map(s => <li key={s.classes.join("/")}>Student ID(s) {s.ids.join(", ")} in more than one class: {s.classes.join(', ')}. A student can only be in one class per course, so delete the extra class or import a corrected list.</li>)}</ul></div>}
-    {view === 'gradebook' && <Gradebook data={grades ?? { assignments: [], students: [], problem: null, former: 0 }} course={grades ? course : ''} courses={courses} place={place} setPlace={p => visit({ view: 'gradebook', course, place: p })}
-      onCourse={c => visit({ view: 'gradebook', course: c, place: COURSE_LEVEL })} onFormat={() => editFormat(course)} onOpen={score => visit({ view: 'grading', course, place, score })} onMissing={setMissingRule} />}
+    {view === 'gradebook' && <Gradebook data={grades ?? { assignments: [], students: [], problem: null, former: 0, finalCurve: null }} course={grades ? course : ''} courses={courses} place={place} setPlace={p => visit({ view: 'gradebook', course, place: p })}
+      onCourse={c => visit({ view: 'gradebook', course: c, place: COURSE_LEVEL })} onFormat={() => editFormat(course)} onOpen={score => visit({ view: 'grading', course, place, score })} onCurve={setCurve} />}
     <div className={`grading-view ${view === 'grading' ? '' : 'hidden'}`}>
     <div className="navigator" ref={navRef} style={{ height: layout.navHeight }}>
       <Column title="Courses" createLabel="course" items={courses} selected={course} width={layout.colWidths[0]} colRef={colRef(0)}
         onSelect={c => change(() => showCourse(c))}
         onCreate={n => setFormatFor({ course: n, isNew: true, format: null, assignments: [] })}
-        menuItem={{ label: 'Grade format', onClick: editFormat }}
+        menuItem={{ label: 'Grade settings', onClick: editFormat }}
         onDelete={n => { if (confirm(`Move course ${n} to the trash?`)) void change(async () => { await invoke('course:delete', n); if (n === course) await showCourse(''); setCourses(await invoke('course:list')); }); }}
         onRename={(from, to) => change(async () => { await invoke('course:rename', from, to); if (from === course) await showCourse(to); setCourses(await invoke('course:list')); })} />
       <div className="col-handle" onMouseDown={dragColumn(0)} />
@@ -619,7 +620,8 @@ export default function App() {
       </section>}
     </div>
     </div>
-    {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
+    {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)}
+      onCurve={a => { setFormatFor(null); void visit({ view: 'gradebook', course: formatFor.course, place: { ...COURSE_LEVEL, assignment: a ?? '', chart: true } }); }} />}
     {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
   </div>;
 }

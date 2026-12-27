@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { addAssignment, applyKey, emptyBook, flagGraded, linkClass, upsertGrade } from '../src/core/courseGradebook';
 import { buildGradebook, finalPercent, sectionPercent } from '../src/core/finalGrades';
-import { setMissing, totalPoints, type Combine, type GradeFormat } from '../src/core/gradeFormat';
+import { totalPoints, type Combine, type GradeFormat } from '../src/core/gradeFormat';
 
 const q = (id: string) => ({ id, page: 1, region: { x: 0, y: 0, width: 0.5, height: 0.5 } });
 const kids = [{ student_id: '01', name: 'Ann' }, { student_id: '02', name: 'Bob' }];
@@ -35,10 +35,9 @@ describe('final grades', () => {
   it('missing work is left out until a rule says what it counts as; a PDF overrides the rule', () => {
     const c = course({ hw1: { max: 10, score: 8, section: 'Homework' }, hw2: { max: 20, section: 'Homework' } }, HW_TESTS), ann = (f = c.format) => c.view(f).students[0];
     expect(ann().scores.hw2).toMatchObject({ status: 'Missing', counts: null }); expect(ann().final).toBeCloseTo(80);
-    expect(ann(setMissing(c.format, ['hw2'], 0)).final).toBeCloseTo(40); expect(ann(setMissing(c.format, ['hw2'], 50)).final).toBeCloseTo(65);
-    expect(ann(setMissing(setMissing(c.format, ['hw2'], 0), ['hw2'], null)).final).toBeCloseTo(80);
-    const later = c.view(setMissing(c.format, ['hw2'], 0), () => true).students[0]; expect(later.scores.hw2).toMatchObject({ status: 'Not graded', counts: null }); expect(later.final).toBeCloseTo(80);
-    expect(() => setMissing(c.format, ['hw2'], 120)).toThrow(/0 to 100/);
+    const as = (missingAs: number) => ({ ...c.format, assignments: { ...c.format.assignments, hw2: { section: 'Homework', missingAs } } });
+    expect(ann(as(0)).final).toBeCloseTo(40); expect(ann(as(50)).final).toBeCloseTo(65);
+    const later = c.view(as(0), () => true).students[0]; expect(later.scores.hw2).toMatchObject({ status: 'Not graded', counts: null }); expect(later.final).toBeCloseTo(80);
   });
   it('leaves out rechecks, partly graded work and unfinished keys', () => {
     const c = course({ hw1: { max: 10, score: 8, section: 'Homework' }, hw2: { max: 10, score: 1, section: 'Homework' } }, HW_TESTS), ann = () => c.view().students[0];

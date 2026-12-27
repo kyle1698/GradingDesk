@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatProblem, isTotalPoints, totalPoints, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../src/core/gradeFormat';
+import { formatProblem, isTotalPoints, renameClassInCurves, setCurve, totalPoints, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../src/core/gradeFormat';
 
 const weighted: GradeFormat = { sections: [{ name: 'Homework', weight: 40, combine: 'percentages' }, { name: 'Tests', weight: 60, combine: 'points' }], assignments: { hw1: { section: 'Homework' } } };
 const weights = (...w: number[]) => formatProblem({ sections: w.map((weight, i) => ({ name: `s${i}`, weight, combine: 'points' })), assignments: {} });
@@ -20,8 +20,16 @@ describe('grade format', () => {
     expect(() => withAssignment(weighted, 't1')).toThrow(/Pick a section for t1: Homework, Tests/); expect(() => withAssignment(weighted, 't1', 'Labs')).toThrow(/Pick a section/);
     const f = withAssignment(weighted, 't1', 'Tests'); expect(f.assignments).toEqual({ hw1: { section: 'Homework' }, t1: { section: 'Tests' } }); expect(withoutAssignment(f, 'hw1').assignments).toEqual({ t1: { section: 'Tests' } });
   });
+  it('curves are saved, removed, and kept when other settings change', () => {
+    const add = { kind: 'add' as const, amount: 5, classes: ['p1', 'p2'] }, f = setCurve(setCurve(weighted, 'hw1', add), null, { kind: 'top' });
+    expect(f.assignments.hw1).toEqual({ section: 'Homework', curve: add }); expect(f.finalCurve).toEqual({ kind: 'top' }); expect(validateGradeFormat(JSON.parse(JSON.stringify(f)))).toEqual(f);
+    expect(setCurve(setCurve(f, 'hw1', null), null, null)).toEqual(weighted); expect(totalPoints(['hw1'], f)).toMatchObject({ finalCurve: { kind: 'top' }, assignments: { hw1: { section: 'All work', curve: add } } });
+    expect(withAssignment(f, 't1', 'Tests', { missingAs: 0, curve: add }).assignments.t1).toEqual({ section: 'Tests', missingAs: 0, curve: add });
+    const r = renameClassInCurves(f, 'p1', 'first'); expect(r.assignments.hw1.curve!.classes).toEqual(['first', 'p2']); expect(r.finalCurve).toEqual({ kind: 'top' });
+    expect(() => setCurve(weighted, 'gone', add)).toThrow(/Pick a section/); expect(() => setCurve(weighted, 'hw1', { kind: 'add' })).toThrow(/how much to add/);
+  });
   it('rejects a damaged file', () => {
     expect(validateGradeFormat(JSON.parse(JSON.stringify(weighted)))).toEqual(weighted);
-    for (const bad of [null, {}, { sections: [], assignments: {} }, { ...weighted, sections: [{ name: 'A', weight: '100', combine: 'points' }] }, { ...weighted, assignments: { hw1: { section: 'Gone' } } }]) expect(() => validateGradeFormat(bad)).toThrow(/Invalid grade format/);
+    for (const bad of [null, {}, { sections: [], assignments: {} }, { ...weighted, sections: [{ name: 'A', weight: '100', combine: 'points' }] }, { ...weighted, assignments: { hw1: { section: 'Gone' } } }, { ...weighted, finalCurve: { kind: 'magic' } }, { ...weighted, assignments: { hw1: { section: 'Homework', curve: { kind: 'add', amount: -5 } } } }]) expect(() => validateGradeFormat(bad)).toThrow(/Invalid grade format/);
   });
 });

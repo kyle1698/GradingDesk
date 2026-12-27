@@ -15,7 +15,8 @@ import { buildMarkedPdf } from './markedPdf';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
 import { validateAnswerKey } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
-import { setMissing, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
+import type { Curve } from '../core/curve';
+import { renameClassInCurves, setCurve, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
 import { questionsWithoutPoints } from '../core/regions';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
@@ -241,7 +242,7 @@ handle('assignment:rename', async (course: string, assignment: string, newName: 
   const book = renameAssignment(await loadBook(course), assignment, newName), format = await readFormat(course), rule = format?.assignments[assignment];
   await fs.rename(assignmentDir(course, assignment), assignmentDir(course, newName));
   try {
-    if (format && rule) await saveFormat(course, withAssignment(withoutAssignment(format, assignment), newName, rule.section, rule.missingAs));
+    if (format && rule) await saveFormat(course, withAssignment(withoutAssignment(format, assignment), newName, rule.section, rule));
     await saveBook(course, book);
   } catch (e) { await fs.rename(assignmentDir(course, newName), assignmentDir(course, assignment)); if (format) await saveFormat(course, format); throw e; }
 });
@@ -325,13 +326,13 @@ handle('class:create', async (course: string, name: string) => {
 });
 handle('class:rename', async (course: string, oldName: string, newName: string) => {
   assertName(newName);
-  const book = await loadBook(course);
+  const book = await loadBook(course), format = await readFormat(course);
   const targets = classRenameTargets(await listDirs(path.join(courseDir(course), 'assignments')), oldName, newName);
   const collisions = findCollisions(targets, new Set(targets.map(t => t.to).filter(to => existsSync(path.join(courseDir(course), to)))));
   if (collisions.length) throw new Error(`Rename target already exists: ${collisions[0]}`);
   for (const t of targets) { const from = path.join(courseDir(course), t.from); if (existsSync(from)) await fs.rename(from, path.join(courseDir(course), t.to)); }
   for (const r of book.rows) if (r.class === oldName) r.class = newName;
-  await saveBook(course, book);
+  await saveBook(course, book); if (format) await saveFormat(course, renameClassInCurves(format, oldName, newName));
 });
 handle('class:delete', async (course: string, className: string) => {
   const { book, rows } = extractClassRows(await loadBook(course), className);
@@ -368,9 +369,10 @@ handle('gradebook:refresh', async (course: string) => {
 handle('gradebook:read', async (course: string) => {
   const book = await loadBook(course); return buildGradebook(book, await readFormat(course), await readClasses(course), await handedIn(course, book));
 });
-handle('course:set-missing', async (course: string, assignments: string[], percent: number | null) => {
+handle('course:set-curve', async (course: string, assignment: string | null, curve: Curve | null) => {
   const format = await readFormat(course); if (!format) throw new Error('Choose how final grades are worked out first.');
-  await saveFormat(course, setMissing(format, assignments, percent));
+  const classes = (await readClasses(course)).map(c => c.name), gone = curve?.classes?.find(c => !classes.includes(c)); if (gone) throw new Error(`Class not found: ${gone}`);
+  await saveFormat(course, setCurve(format, assignment, curve));
 });
 handle('grade:list', async (course: string, assignment: string, className: string) => {
   const out: Record<string, Segment> = {};
@@ -514,7 +516,7 @@ handle('trash:restore', async (entry: string) => {
     restoreAssignment(book, meta.segment);
     await fs.rename(path.join(src, 'folder'), dest); await saveBook(meta.course, book);
     const format = await readFormat(meta.course); // if its section is gone, the course asks for one
-    if (format && (format.sections.length === 1 || format.sections.some(s => s.name === meta.rule?.section))) await saveFormat(meta.course, withAssignment(format, meta.assignment, meta.rule?.section, meta.rule?.missingAs));
+    if (format && (format.sections.length === 1 || format.sections.some(s => s.name === meta.rule?.section))) await saveFormat(meta.course, withAssignment(format, meta.assignment, meta.rule?.section, meta.rule));
     await fs.rm(src, { recursive: true }); return meta.assignment;
   }
   const rowsFile = path.join(src, 'gradebook-rows.json');

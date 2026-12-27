@@ -3,15 +3,16 @@
 // anything ungraded, partly graded or waiting for a recheck is left out until it's done.
 import { gradedQuestions, pointsEarned, type CourseBook } from './courseGradebook';
 import { questionsWithoutPoints } from './regions';
+import { curveScores, type Curve } from './curve';
 import type { GradeFormat, Section } from './gradeFormat';
 import type { ManifestEntry } from './types';
 
 export type Status = 'N/A' | 'Missing' | 'Not graded' | 'Partly graded' | 'Recheck' | 'Graded';
-export interface AssignmentInfo { name: string; section: string | null; missingAs: number | null; questions: { id: string; max: number | null }[]; max: number | null } // max: null until the key is finished
-export interface Score { status: Status; points: Record<string, string>; recheck: string[]; done: number; earned: number; counts: { earned: number; max: number } | null } // counts: what goes into the final grade
+export interface AssignmentInfo { name: string; section: string | null; missingAs: number | null; curve: Curve | null; questions: { id: string; max: number | null }[]; max: number | null } // max: null until the key is finished
+export interface Score { status: Status; points: Record<string, string>; recheck: string[]; done: number; earned: number; curved: number | null; counts: { earned: number; max: number } | null } // curved: percent after the assignment's curve, null if it has none. counts: what goes into the final grade
 export interface SectionGrade { name: string; weight: number; percent: number | null }
-export interface StudentGrades { className: string; student_id: string; name: string; scores: Record<string, Score>; sections: SectionGrade[]; final: number | null }
-export interface GradebookView { assignments: AssignmentInfo[]; students: StudentGrades[]; problem: string | null; former: number } // problem: why there are no final grades. former: students with grades who left the class list
+export interface StudentGrades { className: string; student_id: string; name: string; scores: Record<string, Score>; sections: SectionGrade[]; uncurved: number | null; final: number | null } // uncurved: the final before the curve on final grades
+export interface GradebookView { assignments: AssignmentInfo[]; students: StudentGrades[]; problem: string | null; former: number; finalCurve: Curve | null } // problem: why there are no final grades. former: students with grades who left the class list
 
 export const percentOf = (earned: number, max: number): number | null => max > 0 ? earned / max * 100 : null;
 export const mean = (values: number[]): number | null => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
@@ -30,7 +31,7 @@ export function buildGradebook(book: CourseBook, format: GradeFormat | null, cla
   const assignments: AssignmentInfo[] = [...book.order].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map(name => {
     const { questions, key } = book.defs[name], rule = format?.assignments[name];
     const finished = questions.length > 0 && !questionsWithoutPoints(questions, key.maxPoints).length;
-    return { name, section: rule?.section ?? null, missingAs: rule?.missingAs ?? null, questions: questions.map(q => ({ id: q.id, max: key.maxPoints[q.id] ?? null })), max: finished ? Math.round(questions.reduce((s, q) => s + key.maxPoints[q.id], 0) * 100) / 100 : null };
+    return { name, section: rule?.section ?? null, missingAs: rule?.missingAs ?? null, curve: rule?.curve ?? null, questions: questions.map(q => ({ id: q.id, max: key.maxPoints[q.id] ?? null })), max: finished ? Math.round(questions.reduce((s, q) => s + key.maxPoints[q.id], 0) * 100) / 100 : null };
   });
   const homeless = assignments.filter(a => !a.section).map(a => a.name);
   const problem = !format ? 'Choose how final grades are worked out.' : homeless.length ? `Pick a section for ${homeless.join(', ')}.` : null;
@@ -43,10 +44,24 @@ export function buildGradebook(book: CourseBook, format: GradeFormat | null, cla
       const done = gradedQuestions(seg, questions), earned = seg?.present ? pointsEarned(seg, questions) : 0, recheck = seg?.recheck ?? [];
       const status: Status = done ? (recheck.length ? 'Recheck' : a.max !== null && done === questions.length ? 'Graded' : 'Partly graded') : here ? 'Not graded' : seg?.present ? 'Missing' : 'N/A';
       const counts = a.max === null ? null : status === 'Graded' ? { earned, max: a.max } : status === 'Missing' && a.missingAs !== null ? { earned: a.max * a.missingAs / 100, max: a.max } : null;
-      return [a.name, { status, points: seg?.points ?? {}, recheck, done, earned, counts }];
+      return [a.name, { status, points: seg?.points ?? {}, recheck, done, earned, curved: null, counts }];
     }));
-    const sections = problem ? [] : format!.sections.map(s => ({ name: s.name, weight: s.weight, percent: sectionPercent(s, assignments.filter(a => a.section === s.name).map(a => scores[a.name].counts).filter(x => x !== null)) }));
-    return { className: c.name, student_id: e.student_id, name: e.name, scores, sections, final: finalPercent(sections) };
+    return { className: c.name, student_id: e.student_id, name: e.name, scores, sections: [], uncurved: null, final: null };
   }));
-  return { assignments, students, problem, former: rows.size };
+  // Curves need everyone's scores, so assignments come first, then sections and finals, then the curve on finals.
+  for (const a of assignments) {
+    if (!a.curve || !a.max) continue;
+    const done = students.filter(s => s.scores[a.name].status === 'Graded'), curved = curveScores(done.map(s => ({ className: s.className, percent: percentOf(s.scores[a.name].earned, a.max!)! })), a.curve);
+    done.forEach((s, i) => { const c = curved[i]; if (c !== null) Object.assign(s.scores[a.name], { curved: c, counts: { earned: a.max! * c / 100, max: a.max! } }); });
+  }
+  if (!problem) for (const s of students) {
+    s.sections = format!.sections.map(x => ({ name: x.name, weight: x.weight, percent: sectionPercent(x, assignments.filter(a => a.section === x.name).map(a => s.scores[a.name].counts).filter(c => c !== null)) }));
+    s.uncurved = s.final = finalPercent(s.sections);
+  }
+  const finalCurve = format?.finalCurve ?? null;
+  if (finalCurve) {
+    const graded = students.filter(s => s.uncurved !== null), curved = curveScores(graded.map(s => ({ className: s.className, percent: s.uncurved! })), finalCurve);
+    graded.forEach((s, i) => { s.final = curved[i] ?? s.uncurved; });
+  }
+  return { assignments, students, problem, former: rows.size, finalCurve };
 }
