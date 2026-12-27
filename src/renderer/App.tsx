@@ -8,7 +8,7 @@ import { KeyPage } from './KeyPage';
 import { parsePoints } from '../core/gradebook';
 import { matchPdfs } from '../core/manifest';
 import { validateRegion, missingKeyQuestions, questionsWithoutPoints } from '../core/regions';
-import type { Segment } from '../core/courseGradebook';
+import { gradedQuestions, type Segment } from '../core/courseGradebook';
 import type { PickedFile, Submission } from '../core/submissions';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question, Region } from '../core/types';
 import './styles.css';
@@ -27,8 +27,6 @@ async function invoke(channel: string, ...args: unknown[]): Promise<any> {
 const errorText = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
 const needsReset = (e: unknown) => errorText(e).includes('will reset all grades');
 const isEmpty = (v?: string) => (v ?? '').trim() === '';
-const tagFor = (s: Student) => s.file ? (s.segment?.stale ? 'Recheck' : 'Ready') : s.segment?.present ? 'Missing' : 'N/A';
-const setMinWidth = (px: number) => { invoke('window:set-min-width', px).catch(e => console.warn('Could not set the minimum window width.', e)); };
 
 async function classWork(c: string, a: string, cl: string): Promise<{ students: Student[]; problems: string[] }> {
   const manifest = await invoke('manifest:read', c, cl); const problems: string[] = manifest.issues.map((i: any) => i.message);
@@ -46,14 +44,14 @@ export default function App() {
   const [ws, setWs] = useState<Workspace>({ path: '', default: '', recents: [] }); const [recentsOpen, setRecentsOpen] = useState(false);
   const [courses, setCourses] = useState<string[]>([]); const [classes, setClasses] = useState<string[]>([]); const [assignments, setAssignments] = useState<string[]>([]);
   const [course, setCourse] = useState(''); const [className, setClassName] = useState(''); const [assignment, setAssignment] = useState('');
-  const [linked, setLinked] = useState<{ name: string; gradedCount: number }[]>([]);
+  const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number }[]>([]);
   const [bulk, setBulk] = useState<Set<string>>(new Set()); const lastClassIdx = useRef(-1);
   const [questions, setQuestions] = useState<Question[]>([]); const [key, setKey] = useState<KeyDoc>({ maxPoints: {} });
   const [hasKeyPdf, setHasKeyPdf] = useState(false); const [keyImgs, setKeyImgs] = useState<string[]>([]); const [keyPages, setKeyPages] = useState(0); const [keyVersion, setKeyVersion] = useState(0); const [keyOpen, setKeyOpen] = useState(false); const [gradedCount, setGradedCount] = useState(0);
   const [saveState, setSaveState] = useState(''); const [held, setHeldState] = useState<KeySave | null>(null); const heldRef = useRef<KeySave | null>(null);
   const [students, setStudents] = useState<Student[]>([]); const [grading, setGrading] = useState<Grading | null>(null); const [gradeStatus, setGradeStatus] = useState(''); const [uploading, setUploading] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
-  const { layout, navRef, colRef, reset: resetLayout, dragHeight, dragColumn } = useLayout(setMinWidth);
+  const { layout, navRef, colRef, reset: resetLayout, dragHeight, dragColumn } = useLayout();
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
   // Each load takes a number; a slower, older load sees a newer number and drops its result.
   const assignmentLoad = useRef(0); const classLoad = useRef(0); const gradingLoad = useRef(0);
@@ -174,7 +172,8 @@ export default function App() {
     const ids = (list: ManifestEntry[]) => list.map(e => `${e.student_id} ${e.name}`).join(', ') || 'none';
     const renamed = p.renamed.map((r: any) => `${r.student_id}: ${r.oldName} → ${r.newName}`).join(', ') || 'none';
     if (!confirm(`Import into ${className}?\nAdded: ${ids(p.added)}\nRemoved: ${ids(p.removed)}\nRenamed: ${renamed}${p.issues.length ? `\nIssues: ${p.issues.map((i: any) => i.message).join('; ')}` : ''}`)) return;
-    await invoke('manifest:replace', course, className, text); await loadClass(course, assignment, className);
+    await invoke('manifest:replace', course, className, text);
+    if (assignment) await refreshLinks(); else await loadClass(course, '', className);
   });
 
   // Editing the key
@@ -241,7 +240,7 @@ export default function App() {
       if (replaced.length && !confirm(`${replaced.length} student(s) already have a PDF: ${replaced.map(m => m.student_id).join(', ')}. Replace them? The old PDFs move to the trash.${regrade ? ` ${regrade} already graded: their points stay, marked Recheck.` : ''}`)) { status = 'Upload cancelled.'; return; }
       if (good.length) await invoke('submissions:import', course, assignment, good);
       status = `Added ${good.length} of ${files.length} file(s).${good.length ? '' : ' Name each file with the student ID, like 001.pdf.'}`;
-      await loadClass(course, assignment, className);
+      await refreshLinks();
     } finally { setUploading(false); setGradeStatus(status); }
   });
 
@@ -309,6 +308,21 @@ export default function App() {
   const canUpload = !uploading && (className ? linkedNames.has(className) : linked.length > 0);
   const whyNot = !hasKeyPdf ? 'Upload a key first.' : !questions.length ? 'Draw a box around each question on the key first.' : noPoints.length ? `Give every question points first (${noPoints.join(', ')}).` : held ? 'Confirm or discard your question changes first.' : className && !linkedNames.has(className) ? `${className} isn't linked to ${assignment}. Use the green + to link it.` : !linked.length ? 'Link a class with the green + first.' : !keyPages ? "The key isn't loaded yet." : questions.some(x => x.page > keyPages) ? "Some boxes are on pages this key doesn't have. Delete them or replace the key." : '';
   const canGrade = !whyNot && !uploading;
+  const byId = new Map(students.map(s => [s.student_id, s]));
+  // Opens at the first ungraded question, or at the start when everything is graded.
+  const clickStudent = (id: string) => {
+    const s = byId.get(id)!; if (!assignment) return;
+    if (!canGrade) { setGradeStatus(''); return; } // the reason is already shown next to Grade
+    if (!s.file) { setGradeStatus(`${id} has no PDF yet. Use Upload student submissions.`); return; }
+    void change(() => openStudent(s, className, Math.max(0, questions.findIndex(q => isEmpty(s.segment?.points[q.id]))), false));
+  };
+  const studentBadge = (id: string) => {
+    const s = byId.get(id)!; if (!assignment) return null;
+    if (!s.file && !s.segment?.present) return <span className="badge">N/A</span>;
+    const n = gradedQuestions(s.segment, questions);
+    return <>{!s.file && <span className="badge warn">Missing</span>}{s.segment?.stale && <span className="badge warn">Recheck</span>}
+      {(s.file || n > 0) && questions.length > 0 && <span className={`badge ${n === questions.length ? 'done' : ''}`}>{n}/{questions.length} graded</span>}</>;
+  };
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
   const toLink = [...bulk].filter(c => !linkedNames.has(c)); const toUnlink = [...bulk].filter(c => linkedNames.has(c));
   const totalMax = questions.reduce((s, x) => s + (key.maxPoints[x.id] ?? 0), 0);
@@ -329,29 +343,31 @@ export default function App() {
         onRename={(from, to) => change(async () => { await invoke('course:rename', from, to); if (from === course) await showCourse(to); setCourses(await invoke('course:list')); })} />
       <div className="col-handle" onMouseDown={dragColumn(0)} />
       <Column title="Classes" createLabel="class" items={classes} selected={className} width={layout.colWidths[1]} colRef={colRef(1)} disabled={!course}
-        greyed={greyed} bulk={bulk} badges={Object.fromEntries(linked.map(l => [l.name, l.gradedCount]))}
+        greyed={greyed} bulk={bulk} badge={n => { const l = linked.find(x => x.name === n); return l && <span className={`badge ${l.total > 0 && l.done === l.total ? 'done' : ''}`}>{l.done}/{l.total} graded</span>; }}
         rowAction={assignment ? n => linkedNames.has(n) ? { label: '✕', onClick: () => unlink([n]) } : { label: '+', className: 'link-btn', onClick: () => link([n]) } : undefined}
         onSelect={classRowClick}
         onCreate={n => attempt(async () => { await invoke('class:create', course, n); await loadCourse(course); })}
         onDelete={n => { if (confirm(`Move class ${n}, its student PDFs and all its grades to the trash?`)) void change(async () => { await invoke('class:delete', course, n); clearBulk(); await loadCourse(course); if (n === className) await showClass(''); await loadAssignment(course, assignment); }); }}
         onRename={(from, to) => change(async () => { await invoke('class:rename', course, from, to); clearBulk(); await loadCourse(course); await loadAssignment(course, assignment); if (from === className) await showClass(to); })}
-        extra={<>{!assignment && <button disabled={!className} onClick={importCsv}>Import CSV</button>}{assignment && toLink.length > 0 && <button onClick={() => link(toLink)}>Link {toLink.length}</button>}{assignment && toUnlink.length > 0 && <button onClick={() => unlink(toUnlink)}>Unlink {toUnlink.length}</button>}</>} />
+        extra={<>{assignment && toLink.length > 0 && <button onClick={() => link(toLink)}>Link {toLink.length}</button>}{assignment && toUnlink.length > 0 && <button onClick={() => unlink(toUnlink)}>Unlink {toUnlink.length}</button>}</>} />
       <div className="col-handle" onMouseDown={dragColumn(1)} />
       <Column title="Assignments" createLabel="assignment" items={assignments} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course}
         onSelect={a => change(() => showAssignment(a))}
         onCreate={n => attempt(async () => { await invoke('assignment:create', course, n); await loadCourse(course); })}
         onDelete={n => { if (confirm(`Move assignment ${n} and its grades to the trash?`)) void change(async () => { await invoke('assignment:delete', course, n); await loadCourse(course); if (n === assignment) await showAssignment(''); }); }}
         onRename={(from, to) => change(async () => { await invoke('assignment:rename', course, from, to); await loadCourse(course); if (from === assignment) await showAssignment(to); })} />
+      <div className="col-handle" onMouseDown={dragColumn(2)} />
+      <Column title="Students" items={students.map(s => s.student_id)} selected={grading?.className === className ? grading.student.student_id : ''} width={layout.colWidths[3]} colRef={colRef(3)}
+        label={id => `${id} ${byId.get(id)?.name ?? ''}`} badge={studentBadge} greyed={assignment ? new Set(students.filter(s => !s.file).map(s => s.student_id)) : undefined}
+        empty={className ? 'No students yet. Use Import CSV.' : 'Select a class.'} onSelect={clickStudent}
+        extra={<button disabled={!className} onClick={importCsv}>Import CSV</button>} />
     </div>
     <div className="nav-divider" onMouseDown={dragHeight} />
     <div className="workbench">
       <h2>{[course, assignment, className].filter(Boolean).join(' › ') || 'Select a course'}</h2>
       {held && <div className="banner"><p>Warning: this will clear {gradedCount} student's grades for {held.assignment}</p><button onClick={confirmHeld}>Confirm</button><button onClick={() => attempt(() => loadAssignment(course, assignment, true))}>Discard</button></div>}
-      {(assignment || className) && <section><h3>{assignment ? 'Grade' : 'Students'}</h3>
-        {assignment && <p><button onClick={() => change(nextInQueue)} disabled={!canGrade}>Grade</button> <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button> {gradeStatus} {whyNot}</p>}
-        {className && <div className="students">{students.map(s => assignment
-          ? <button key={s.student_id} disabled={!canGrade || !s.file} onClick={() => change(() => openStudent(s, className, 0, false))}>{s.student_id} {s.name} <span className={`badge tag-${tagFor(s).toLowerCase()}`}>{tagFor(s)}</span></button>
-          : <span key={s.student_id}>{s.student_id} {s.name}</span>)}{!students.length && 'No students. Click the course, pick the class, then Import CSV.'}</div>}
+      {assignment && <section><h3>Grade</h3>
+        <p><button onClick={() => change(nextInQueue)} disabled={!canGrade}>Grade</button> <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button> {gradeStatus} {whyNot}</p>
       </section>}
       {grading && q && <section className="grading"><h3>Grading {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
         <div className="grade-pages"><div><h4>Student</h4>{grading.studentImgs.map((src, i) => <img key={i} src={src} alt="student answer" />)}</div><div><h4>Key</h4>{grading.keyImgs.map((src, i) => <img key={i} src={src} alt="key answer" />)}</div></div>

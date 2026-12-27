@@ -16,6 +16,8 @@ export interface ExtractedRows { rows: { class: string; student_id: string; name
 
 function assert(cond: unknown, msg: string): asserts cond { if (!cond) throw new Error(msg); }
 export const hasPoints = (seg?: Segment): boolean => !!seg?.present && Object.values(seg.points).some(v => v !== '');
+// How many of the assignment's questions have points.
+export const gradedQuestions = (seg: Segment | undefined, questions: Question[]): number => seg?.present ? questions.filter(q => (seg.points[q.id] ?? '') !== '').length : 0;
 function findRow(book: CourseBook, className: string, student_id: string): CourseRow | undefined {
   return book.rows.find(r => r.class === className && r.student_id === student_id);
 }

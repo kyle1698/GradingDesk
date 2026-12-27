@@ -40,7 +40,7 @@ describe('workspace', () => {
   it('recents dedupe, cap 5, prune missing', () => { expect(updateRecents(['a','b'], 'A')).toEqual(['A','b']); expect(updateRecents(['1','2','3','4','5'], '6')).toHaveLength(5); expect(pruneRecents(['a','b'], p => p === 'a')).toEqual(['a']); });
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, type Defs } from '../src/core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, type Defs } from '../src/core/courseGradebook';
 const defs: Defs = { hw1: { questions: qs, key } };
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
@@ -95,6 +95,11 @@ describe('courseGradebook', () => {
     // gradebook written before hw2 existed, but hw2 folder is on disk
     expect(() => parseCourseGradebook(serializeCourseGradebook(b, b.defs), { hw1: { questions: qs, key }, hw2: { questions: qs, key } })).toThrow(/Malformed.*Expected.*got/);
     expect(() => linkClass(emptyBook(), 'hw1', 'A', [])).toThrow(/Unknown assignment: hw1/);
+  });
+  it('counts graded questions, not just students with some points', () => {
+    const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]); const n = () => gradedQuestions(b.rows[0].segments.hw1, qs);
+    expect(n()).toBe(0); upsertGrade(b, 'A', '1', 'hw1', { q1: '0' }, qs, key); expect(n()).toBe(1); upsertGrade(b, 'A', '1', 'hw1', { q2: '3' }, qs, key); expect(n()).toBe(2);
+    expect(gradedQuestions(undefined, qs)).toBe(0);
   });
   it('two assignments: every value sits under its own column', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); addAssignment(b, 'hw2', qs, key);

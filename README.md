@@ -19,7 +19,7 @@ node node_modules/electron/install.js
 
 ## Use
 
-1. **Course and class.** Create a course, create a class, select the class and *Import CSV* (columns `student_id,name`).
+1. **Course and class.** Create a course, create a class, select the class and use *Import CSV* under Students (columns `student_id,name`).
 2. **Assignment.** Create an assignment, select it, and link classes with the green `+`.
 3. **Key.** *Upload key PDF*, drag a box around each question, give each one points (Enter jumps to the next), then *Save key*. *Edit key* reopens it.
 4. **Student work.** Name each PDF with the student ID (`001.pdf`), click *Upload student submissions*, and pick the files or their folder. Select a class first to upload to just that class.

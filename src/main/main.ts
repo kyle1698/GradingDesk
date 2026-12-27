@@ -6,7 +6,7 @@ import { constants, existsSync, readFileSync, writeFileSync, promises as fs } fr
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
 import { validateAnswerKey } from '../core/answerKey';
@@ -163,10 +163,6 @@ ipcMain.handle('workspace:new', async () => {
   try { await fs.access(p, constants.W_OK); } catch { throw new Error(`Workspace folder is not writable: ${p}`); }
   return useWorkspace(p);
 });
-ipcMain.handle('window:set-min-width', (_e, minWidth: number) => {
-  if (!Number.isInteger(minWidth) || minWidth < 500) throw new Error(`Invalid minWidth: ${minWidth}`);
-  win().setMinimumSize(minWidth, 400);
-});
 
 handle('workspace:current', async () => ({ path: root(), default: defaultRoot(), recents: pruneRecents((await loadSettings()).recents ?? [], existsSync) }));
 handle('workspace:recent', useWorkspace);
@@ -216,8 +212,18 @@ handle('assignment:delete', async (course: string, assignment: string) => {
   await saveBook(course, book);
 });
 handle('assignment:linked', async (course: string, assignment: string) => {
-  const book = await loadBook(course);
-  return (await listDirs(assignmentDir(course, assignment))).sort().filter(name => existsSync(manifestFile(course, name))).map(name => ({ name, gradedCount: gradedCount(book, assignment, name) }));
+  // gradedCount: students with any points, i.e. what would be lost. done/total: students fully graded, out of those given the assignment.
+  const book = await loadBook(course); const questions = book.defs[assignment]?.questions ?? []; const out = [];
+  for (const name of (await listDirs(assignmentDir(course, assignment))).sort()) {
+    if (!existsSync(manifestFile(course, name))) continue;
+    const { entries } = await readManifest(course, name);
+    const withPdf = new Set(matchPdfs(entries, await listDir(path.join(assignmentDir(course, assignment), name))).matched.map(m => m.entry.student_id));
+    const segs = new Map(book.rows.filter(r => r.class === name).map(r => [r.student_id, r.segments[assignment]]));
+    const given = entries.filter(e => segs.get(e.student_id)?.present || withPdf.has(e.student_id));
+    const done = questions.length ? given.filter(e => gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
+    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length });
+  }
+  return out;
 });
 handle('assignment:link', async (course: string, assignment: string, className: string) => {
   await assertDir(manifestFile(course, className), `Class list for ${className}`);
@@ -411,7 +417,7 @@ function rememberWindow(w: BrowserWindow) {
 }
 function createWindow() {
   const state = loadWindowState();
-  const w = new BrowserWindow({ width: 1280, height: 860, ...state?.bounds, minWidth: 500, minHeight: 400, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+  const w = new BrowserWindow({ width: 1280, height: 860, ...state?.bounds, minWidth: 700, minHeight: 400, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
   mainWin = w;
   if (state?.maximized) w.maximize();
   rememberWindow(w);

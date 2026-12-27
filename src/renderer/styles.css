@@ -10,7 +10,7 @@ button,input{font:inherit;color:var(--text)}button{background:var(--btn-bg);bord
 .nav-col:last-child{border-right:0}
 .col-head{height:32px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid var(--hairline);font-weight:600}
 .badge{background:var(--btn-bg);border-radius:9px;padding:0 6px;font-size:11px;color:var(--muted);font-weight:400}
-.tag-ready{background:var(--accent-bg);color:var(--accent)}.tag-missing,.tag-recheck{background:var(--banner-bg);color:var(--banner-border)}.tag-n\/a{background:var(--btn-bg);color:var(--muted)}
+.badge{white-space:nowrap;flex:none}.badge.done{background:var(--accent-bg);color:var(--accent)}.badge.warn{background:var(--banner-bg);color:var(--banner-border)}
 .col-list{flex:1;min-height:0;overflow-y:auto;list-style:none;margin:0;padding:4px}
 .col-list li{height:28px;display:flex;align-items:center;gap:4px;border-radius:4px;padding:0 4px 0 8px}
 .col-list li:hover{background:var(--row-hover)}.col-list li.sel{background:var(--accent-bg)}.col-list li.greyed{opacity:.55}.col-list li.bulk{outline:2px solid var(--accent);outline-offset:-2px}.link-btn{color:#15803d;font-weight:700}
@@ -34,7 +34,7 @@ button,input{font:inherit;color:var(--text)}button{background:var(--btn-bg);bord
 .banner.issues{flex:none;max-height:25vh;overflow-y:auto;margin:0;border-radius:0;border-width:0 0 1px}
 .banner p{margin:0;flex:1}.workbench p{margin:0 0 8px}
 button:disabled{opacity:.5;cursor:default}
-.students{display:flex;flex-wrap:wrap;gap:8px}
+.col-list li.empty{color:var(--muted);height:auto}.col-list li.empty:hover{background:none}
 .key-editor{display:grid;grid-template-columns:minmax(0,700px) minmax(220px,1fr);gap:16px}
 .key-editor ul{list-style:none;margin:0 0 8px;padding:0}.key-editor li{margin-bottom:6px}.key-editor li input{width:70px}
 .key-page{position:relative;cursor:crosshair;user-select:none;touch-action:none;border:1px solid var(--border)}

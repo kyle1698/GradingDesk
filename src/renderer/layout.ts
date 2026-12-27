@@ -1,15 +1,17 @@
-// Navigator sizing: draggable height and three column widths, saved in localStorage.
+// Navigator sizing: draggable height and column widths, saved in localStorage.
 import { useCallback, useEffect, useRef, useState } from 'react';
-const MIN = 160, HANDLES = 10, STORE = 'GradeDesk.layout';
+const COLUMNS = 4, MIN = 160, HANDLES = 5 * (COLUMNS - 1), STORE = 'GradeDesk.layout'; // the window's minWidth in main.ts leaves room for every column at MIN
 type Layout = { navHeight: number; colWidths: number[] };
 
-// The first two columns keep their widths where possible; the last takes the remainder.
+// Each column keeps its width where possible, always leaving MIN for those after it; the last takes the remainder.
 function fitWidths(raw: unknown[], avail: number): number[] {
-  if (avail < 3 * MIN) return [avail / 3, avail / 3, avail / 3];
-  const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : Math.floor(avail / 3); };
-  const w0 = Math.min(Math.max(MIN, num(raw[0])), avail - 2 * MIN);
-  const w1 = Math.min(Math.max(MIN, num(raw[1])), avail - w0 - MIN);
-  return [w0, w1, avail - w0 - w1];
+  if (avail < COLUMNS * MIN || raw.length !== COLUMNS) return Array(COLUMNS).fill(avail / COLUMNS);
+  const out: number[] = []; let left = avail;
+  for (let i = 0; i < COLUMNS - 1; i++) {
+    const n = Number(raw[i]); const want = Number.isFinite(n) && n > 0 ? n : avail / COLUMNS;
+    out.push(Math.min(Math.max(MIN, want), left - (COLUMNS - 1 - i) * MIN)); left -= out[i];
+  }
+  return [...out, left];
 }
 const fitHeight = (h: unknown) => Math.min(Math.max(MIN, Number(h) || 280), Math.max(MIN, Math.floor(window.innerHeight / 2)));
 const fit = (l: any, width: number): Layout => ({ navHeight: fitHeight(l?.navHeight), colWidths: fitWidths(Array.isArray(l?.colWidths) ? l.colWidths : [], width - HANDLES) });
@@ -22,19 +24,13 @@ function onDrag(move: (e: MouseEvent) => void, done: (e: MouseEvent) => void) {
   window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
 }
 
-export function useLayout(setMinWidth: (px: number) => void) {
+export function useLayout() {
   const navRef = useRef<HTMLDivElement>(null); const colRefs = useRef<(HTMLDivElement | null)[]>([]);
   const [layout, setLayout] = useState(() => fit(stored(), window.innerWidth));
   const latest = useRef(layout); latest.current = layout;
   const navWidth = () => navRef.current?.clientWidth ?? window.innerWidth;
   const save = useCallback((l: Layout) => { const next = fit(l, navWidth()); setLayout(next); localStorage.setItem(STORE, JSON.stringify(next)); }, []);
   const reset = useCallback(() => save({ navHeight: 280, colWidths: [] }), [save]);
-
-  const minWidth = useRef(500);
-  useEffect(() => {
-    const required = Math.ceil(layout.colWidths[0] + layout.colWidths[1] + MIN + HANDLES);
-    if (required > minWidth.current) { minWidth.current = required; setMinWidth(required); }
-  }, [layout.colWidths, setMinWidth]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const onResize = () => { setLayout(l => fit(l, navWidth())); clearTimeout(timer); timer = setTimeout(() => save(latest.current), 300); };

@@ -16,7 +16,7 @@ Offline Electron + React/TypeScript desktop app for manual grading: course → a
 - **`gradebook.csv` columns must match every assignment's `key.json` exactly**, or the whole course refuses to load. A handler that creates, renames, deletes or edits an assignment must update both. Column order comes only from `columnsFor()` in `src/core/courseGradebook.ts`.
 - **Export/Import key** uses a plain folder holding `key.pdf` and `key.json`, so another assignment's folder can be imported directly.
 - **Workspaces** (see plan): `workspace:current/open/new/reset/recent`, recents max 5 in `userData/settings.json`. **Open/New workspace** (native picker; New uses `createDirectory`) switches `root()`; last workspace + recents (max 5, most-recent-first) persist in `userData/settings.json`, outside the workspace. Switching clears selection/grading state and prompts if points are unsaved.
-- **Classes come from `manifests/*.csv`**, not assignment folders — an assignment need not be given to every class. `assignments/<assignment>/<class>/` folders are created by `assignment:link`. UI: Courses → Classes → Assignments columns on top, full-width workbench below.
+- **Classes come from `manifests/*.csv`**, not assignment folders — an assignment need not be given to every class. `assignments/<assignment>/<class>/` folders are created by `assignment:link`. UI: Courses → Classes → Assignments → Students columns on top, full-width workbench below.
 - **Soft delete only**: `course`/`assignment`/`class` deletes move trees via `fs.rename` into `<workspace>/.trash/<timestamp>-<name>/` (class delete moves manifest + all per-assignment folders; assignment delete, class delete and unlink also save the removed grades as JSON). `trash:restore` exists but has no UI.
 
 ## Direction
