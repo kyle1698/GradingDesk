@@ -54,7 +54,3 @@ export function setCurve(f: GradeFormat, assignment: string | null, curve: Curve
   if (!f.assignments[assignment]) throw new Error(`Pick a section for ${assignment} first.`);
   const { curve: _, ...rule } = f.assignments[assignment]; return { ...f, assignments: { ...f.assignments, [assignment]: curve ? { ...rule, curve } : rule } };
 }
-export function renameClassInCurves(f: GradeFormat, from: string, to: string): GradeFormat {
-  const renamed = (c: Curve): Curve => c.classes ? { ...c, classes: c.classes.map(x => x === from ? to : x) } : c;
-  return { ...f, ...(f.finalCurve && { finalCurve: renamed(f.finalCurve) }), assignments: Object.fromEntries(Object.entries(f.assignments).map(([a, r]) => [a, r.curve ? { ...r, curve: renamed(r.curve) } : r])) };
-}

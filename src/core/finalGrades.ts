@@ -27,6 +27,9 @@ export function finalPercent(sections: SectionGrade[]): number | null {
   return weight ? counted.reduce((sum, s) => sum + s.percent! * s.weight, 0) / weight : null;
 }
 
+// A final made only of missing work isn't curved: a class that hasn't handed anything in would jump from 0% to 100%.
+export const hasGradedWork = (s: StudentGrades): boolean => s.uncurved !== null && Object.values(s.scores).some(x => x.status === 'Graded');
+
 export function buildGradebook(book: CourseBook, format: GradeFormat | null, classes: { name: string; entries: ManifestEntry[] }[], handedIn: (className: string, student_id: string, assignment: string) => boolean): GradebookView {
   const assignments: AssignmentInfo[] = [...book.order].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map(name => {
     const { questions, key } = book.defs[name], rule = format?.assignments[name];
@@ -52,7 +55,7 @@ export function buildGradebook(book: CourseBook, format: GradeFormat | null, cla
   for (const a of assignments) {
     if (!a.curve || !a.max) continue;
     const done = students.filter(s => s.scores[a.name].status === 'Graded'), curved = curveScores(done.map(s => ({ className: s.className, percent: percentOf(s.scores[a.name].earned, a.max!)! })), a.curve);
-    done.forEach((s, i) => { const c = curved[i]; if (c !== null) Object.assign(s.scores[a.name], { curved: c, counts: { earned: a.max! * c / 100, max: a.max! } }); });
+    done.forEach((s, i) => Object.assign(s.scores[a.name], { curved: curved[i], counts: { earned: a.max! * curved[i] / 100, max: a.max! } }));
   }
   if (!problem) for (const s of students) {
     s.sections = format!.sections.map(x => ({ name: x.name, weight: x.weight, percent: sectionPercent(x, assignments.filter(a => a.section === x.name).map(a => s.scores[a.name].counts).filter(c => c !== null)) }));
@@ -60,8 +63,8 @@ export function buildGradebook(book: CourseBook, format: GradeFormat | null, cla
   }
   const finalCurve = format?.finalCurve ?? null;
   if (finalCurve) {
-    const graded = students.filter(s => s.uncurved !== null), curved = curveScores(graded.map(s => ({ className: s.className, percent: s.uncurved! })), finalCurve);
-    graded.forEach((s, i) => { s.final = curved[i] ?? s.uncurved; });
+    const graded = students.filter(hasGradedWork), curved = curveScores(graded.map(s => ({ className: s.className, percent: s.uncurved! })), finalCurve);
+    graded.forEach((s, i) => { s.final = curved[i]; });
   }
   return { assignments, students, problem, former: rows.size, finalCurve };
 }

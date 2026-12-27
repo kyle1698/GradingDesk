@@ -43,13 +43,13 @@ type Shared = { students: StudentGrades[]; open: (s: StudentGrades, a: Assignmen
 function CoursePage({ data, students, open, nameCell, onAssignment }: Shared & { data: GradebookView; onAssignment: (a: string) => void }) {
   if (!data.students.length) return <p>No students yet. Add a class and import its list in the grading view.</p>;
   return <div className="sheet"><table>
-    <thead><tr><th>Class</th><th className="name">Student</th>{data.assignments.map(a => <th key={a.name}><button className="link" onClick={() => onAssignment(a.name)}>{a.name}</button><small>{[a.section, a.max === null ? 'key not finished' : `${num(a.max)} points`].filter(Boolean).join(' · ')}</small><CurveTag curve={a.curve} /></th>)}<th>Final<CurveTag curve={data.finalCurve} /></th></tr></thead>
+    <thead><tr><th>Class</th><th className="name">Student</th>{data.assignments.map(a => <th key={a.name}><button className="link" onClick={() => onAssignment(a.name)}>{a.name}</button><small>{[a.section, a.max === null ? 'key not finished' : `${num(a.max)} points`].filter(Boolean).join(' · ')}</small><CurveTag curve={a.curve} /></th>)}<th>Final<CurveTag curve={data.finalCurve} label="Course curve" /></th></tr></thead>
     <tbody>{students.map(s => <tr key={idOf(s)}>{nameCell(s)}{data.assignments.map(a => <td key={a.name}><ScoreCell score={s.scores[a.name]} a={a} onClick={() => open(s, a)} /></td>)}<td><b>{pct(s.final)}</b>{curvedFinal(s) && <small> was {pct(s.uncurved)}</small>}</td></tr>)}</tbody>
     <tfoot><tr><td /><th scope="row">Average</th>{data.assignments.map(a => <td key={a.name}>{pct(mean(finished(students, a).map(s => percentOf(s.scores[a.name].earned, a.max!)).filter(p => p !== null)))}{a.curve && finished(students, a).length > 0 && <small> curved {pct(mean(finished(students, a).map(s => s.scores[a.name].curved ?? percentOf(s.scores[a.name].earned, a.max!)).filter(p => p !== null)))}</small>}</td>)}<td><b>{pct(mean(students.map(s => s.final).filter(f => f !== null)))}</b></td></tr></tfoot>
   </table></div>;
 }
 const curvedFinal = (s: StudentGrades) => s.final !== null && num(s.final) !== num(s.uncurved!);
-const CurveTag = ({ curve }: { curve: Curve | null }) => curve && <small title={describeCurve(curve)}>Curve: {describeCurve({ kind: curve.kind, amount: curve.amount })}</small>;
+const CurveTag = ({ curve, label = 'Curve' }: { curve: Curve | null; label?: string }) => curve && <small title={describeCurve(curve)}>{label}: {describeCurve({ kind: curve.kind, amount: curve.amount })}</small>;
 // Averages use only finished work that was handed in, whatever missing work counts as.
 const finished = (students: StudentGrades[], a: AssignmentInfo) => students.filter(s => s.scores[a.name].status === 'Graded');
 

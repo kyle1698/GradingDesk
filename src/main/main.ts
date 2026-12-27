@@ -16,7 +16,7 @@ import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
 import { validateAnswerKey } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
-import { renameClassInCurves, setCurve, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
+import { setCurve, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
 import { questionsWithoutPoints } from '../core/regions';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
@@ -326,13 +326,13 @@ handle('class:create', async (course: string, name: string) => {
 });
 handle('class:rename', async (course: string, oldName: string, newName: string) => {
   assertName(newName);
-  const book = await loadBook(course), format = await readFormat(course);
+  const book = await loadBook(course);
   const targets = classRenameTargets(await listDirs(path.join(courseDir(course), 'assignments')), oldName, newName);
   const collisions = findCollisions(targets, new Set(targets.map(t => t.to).filter(to => existsSync(path.join(courseDir(course), to)))));
   if (collisions.length) throw new Error(`Rename target already exists: ${collisions[0]}`);
   for (const t of targets) { const from = path.join(courseDir(course), t.from); if (existsSync(from)) await fs.rename(from, path.join(courseDir(course), t.to)); }
   for (const r of book.rows) if (r.class === oldName) r.class = newName;
-  await saveBook(course, book); if (format) await saveFormat(course, renameClassInCurves(format, oldName, newName));
+  await saveBook(course, book);
 });
 handle('class:delete', async (course: string, className: string) => {
   const { book, rows } = extractClassRows(await loadBook(course), className);
@@ -371,7 +371,6 @@ handle('gradebook:read', async (course: string) => {
 });
 handle('course:set-curve', async (course: string, assignment: string | null, curve: Curve | null) => {
   const format = await readFormat(course); if (!format) throw new Error('Choose how final grades are worked out first.');
-  const classes = (await readClasses(course)).map(c => c.name), gone = curve?.classes?.find(c => !classes.includes(c)); if (gone) throw new Error(`Class not found: ${gone}`);
   await saveFormat(course, setCurve(format, assignment, curve));
 });
 handle('grade:list', async (course: string, assignment: string, className: string) => {

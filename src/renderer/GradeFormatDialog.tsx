@@ -63,14 +63,14 @@ export function GradeFormatDialog({ course, isNew, format, assignments, onSave, 
       {mode && assignments.length > 0 && <>
         <h4>Assignments</h4>
         <div className="bar-row"><label>Missing work counts as <input className="weight" inputMode="decimal" aria-label="Missing work counts as, for all" placeholder={sameMissing ? '' : 'mixed'} value={sameMissing ? missing[assignments[0]] : ''} onChange={e => setMissing(Object.fromEntries(assignments.map(a => [a, e.target.value])))} /> % for every assignment</label><span className="hint">Blank: not counted.</span></div>
-        <table><thead><tr><th>Assignment</th>{sectioned && <th>Section</th>}<th>Missing counts as</th><th>Curve</th></tr></thead>
+        <table><thead><tr><th>Assignment</th>{sectioned && <th>Section</th>}<th>Missing counts as</th><th>Assignment curve</th></tr></thead>
           <tbody>{assignments.map(a => <tr key={a}><td>{a}</td>
             {sectioned && <td><select aria-label={`Section for ${a}`} value={rows.some(r => r.key === picked[a]) ? picked[a] : ''} onChange={e => setPicked(p => ({ ...p, [a]: Number(e.target.value) }))}>
               <option value="" disabled>Pick a section</option>{rows.map((r, i) => <option key={r.key} value={r.key}>{r.name.trim() || `Section ${i + 1}`}</option>)}</select></td>}
             <td><input className="weight" inputMode="decimal" aria-label={`Missing work for ${a}`} value={missing[a]} onChange={e => setMissing(m => ({ ...m, [a]: e.target.value }))} /> %</td>
             <td>{curveCell(a, curves[a], () => setCurves(c => ({ ...c, [a]: undefined })))}</td></tr>)}</tbody></table>
-        <h4>Curve</h4>
-        <div className="bar-row">{curveCell(null, finalCurve, () => setFinalCurve(undefined))}<span className="hint">For the whole course, on top of any assignment curves.</span></div>
+        <h4>Course curve</h4>
+        <div className="bar-row">{curveCell(null, finalCurve, () => setFinalCurve(undefined))}<span className="hint">On final grades, on top of any assignment curves.</span></div>
       </>}
       <footer><span className="notice">{error || problem}</span><button type="button" onClick={onClose}>Cancel</button><button type="submit" className="primary" disabled={!!problem || busy}>{isNew ? 'Create' : 'Save'}</button></footer>
     </form>

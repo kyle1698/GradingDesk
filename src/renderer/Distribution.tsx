@@ -3,19 +3,19 @@
 import { useState } from 'react';
 import { axisTop, binOf, binSize, histogram, normalCount, summarize, type Bin, type Summary } from '../core/stats';
 
-export type Group = { name: string; scores: { student: string; percent: number; before: number }[]; left: number }; // left: students without a score here
+export type Group = { name: string; scores: { student: string; percent: number; before: number }[]; left: number; boost: string }; // left: students without a score here. boost: what the curve does to this class
 const PER_POINT = 2.7, PLOT = 130, LEFT = 30, TOP = 20, ENOUGH = 5; // pixels; ENOUGH: scores needed before a normal curve means anything
 const num = (n: number) => String(Math.round(n * 10) / 10), pct = (n: number) => `${num(n)}%`;
 
 export function Distribution({ groups, leftLabel, curved }: { groups: Group[]; leftLabel: string; curved: boolean }) {
-  const all: Group = { name: 'All classes', scores: groups.flatMap(g => g.scores), left: groups.reduce((s, g) => s + g.left, 0) };
+  const all: Group = { name: 'All classes', scores: groups.flatMap(g => g.scores), left: groups.reduce((s, g) => s + g.left, 0), boost: new Set(groups.map(g => g.boost)).size === 1 ? groups[0].boost : 'varies by class' };
   const shown = groups.length > 1 ? [...groups, all] : groups; const before = all.scores.map(s => s.before), top = axisTop([...before, ...all.scores.map(s => s.percent)]), size = binSize(before);
   if (!all.scores.length) return <p>No finished scores yet.</p>;
   const peak = (g: Group) => { const v = g.scores.map(s => s.percent), s = summarize(v); return Math.max(1, ...histogram(v, top, size).map(b => b.count), ...histogram(g.scores.map(x => x.before), top, size).map(b => b.count), s && hasCurve(s) ? normalCount(s, s.mean, size) : 0); };
   const classPeak = Math.max(...groups.map(peak));
   return <div className="distribution">
-    <div className="sheet"><table><thead><tr><th>Class</th><th>Scores</th><th>Mean</th><th>Median</th><th>Lowest</th><th>Highest</th><th title="Standard deviation: about two thirds of scores fall within this many points of the mean, if they're spread normally">Std. dev.</th><th>{leftLabel}</th></tr></thead>
-      <tbody>{shown.map(g => { const s = summarize(g.scores.map(x => x.percent)), was = curved ? summarize(g.scores.map(x => x.before)) : null; return <tr key={g.name}><th scope="row">{g.name}</th><td>{g.scores.length}</td>{s ? (['mean', 'median', 'min', 'max'] as const).map(k => <td key={k}>{pct(s[k])}{was && <small> was {pct(was[k])}</small>}</td>) : <td colSpan={4} className="muted">No finished scores</td>}<td>{s && num(s.sd)}{was && <small> was {num(was.sd)}</small>}</td><td>{g.left}</td></tr>; })}</tbody></table></div>
+    <div className="sheet"><table><thead><tr><th>Class</th>{curved && <th>Curve</th>}<th>Scores</th><th>Mean</th><th>Median</th><th>Lowest</th><th>Highest</th><th title="Standard deviation: about two thirds of scores fall within this many points of the mean, if they're spread normally">Std. dev.</th><th>{leftLabel}</th></tr></thead>
+      <tbody>{shown.map(g => { const s = summarize(g.scores.map(x => x.percent)), was = curved ? summarize(g.scores.map(x => x.before)) : null; return <tr key={g.name}><th scope="row">{g.name}</th>{curved && <td>{g.boost}</td>}<td>{g.scores.length}</td>{s ? (['mean', 'median', 'min', 'max'] as const).map(k => <td key={k}>{pct(s[k])}{was && <small> was {pct(was[k])}</small>}</td>) : <td colSpan={4} className="muted">No finished scores</td>}<td>{s && num(s.sd)}{was && <small> was {num(was.sd)}</small>}</td><td>{g.left}</td></tr>; })}</tbody></table></div>
     {curved && <div className="legend"><span><i className="was" /> Before the curve</span><span><i /> After</span></div>}
     <div className="charts">{shown.map(g => <Chart key={g.name} g={g} curved={curved} top={top} size={size} peak={g === all ? peak(all) : classPeak} />)}</div>
     <p className="muted">Bars: students per {size} points. Dashed line: mean{curved && ' after the curve'}. Smooth line: a normal distribution with the same mean and spread, shown from {ENOUGH} scores up; with a small class, expect the bars to differ from it.</p>
