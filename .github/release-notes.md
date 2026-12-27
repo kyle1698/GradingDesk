@@ -2,6 +2,19 @@ An early test version of GradingDesk, an offline app for grading by hand: each s
 
 **Use made-up students, or keep your own copy of any real grades.** This version is new.
 
+## New in 0.2.0
+
+- Add or fix students by hand with *Edit students*. No CSV needed.
+- Set up a key by entering how many questions it has, then draw a box for each. *Edit region* adjusts one.
+- *Link all classes*, change an assignment's section, and sort by section.
+- *Link movement* moves the student's page and the key together. With *Move* on, scrolling zooms.
+- Mistakes turn red, with the reason next to them. Points like `.5` work.
+- Fixed: students who showed N/A and couldn't be graded after their class list file was changed outside the app.
+
+## Updating from 0.1.0
+
+No need to uninstall. Close GradingDesk, then install as below; on a Mac, choose *Replace* when asked. Your courses, grades and settings stay. Still, make a copy of your courses folder first.
+
 ## Install
 
 **Windows:** download `…-windows-setup.exe` and open it. If you see "Windows protected your PC", click *More info*, then *Run anyway*.
