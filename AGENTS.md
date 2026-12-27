@@ -86,6 +86,7 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 - `overrides` in `package.json` forces newer `tar`, `minimatch` and `semver` than electron-builder asks for, because its versions have known security issues. Drop them once `npm audit` is clean without them.
 - Windows: a file open in another program can't be replaced. Use `rename()` in `main.ts` (retries briefly), never `fs.rename`; `handle()` turns the failure into `lockedMessage()`.
 - There is no way to report a problem from the app yet, on purpose: v0 testers tell the user directly. GitHub issues were ruled out because testers don't have accounts.
+- Reopening: the renderer keeps the last place (course, class, assignment, student or gradebook page) in `localStorage` as `lastPlace`, and `reopen()` in `App.tsx` goes back there at launch. Anything deleted since is left out, and it stops if the user clicks something first.
 - Closing: the page blocks unloading while work is unsaved, and `will-prevent-unload` in `main.ts` asks. Only one copy of the app runs at a time.
 
 ## Verify

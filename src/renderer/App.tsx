@@ -33,6 +33,7 @@ import './styles.css';
 type Student = ManifestEntry & { file?: string; segment?: Segment };
 type Views = { studentViews: View[]; keyViews: View[]; notice: string };
 type Queue = { classes: string[]; only: 'ungraded' | 'recheck' };
+type LastPlace = { workspace: string; view: 'grading' | 'gradebook'; course: string; className: string; assignment: string; place: Place; student: { id: string; question?: string } | null };
 type Stop = { view: 'grading' | 'gradebook'; course: string; place: Place; score?: OpenScore };
 type Target = { className: string; id: string };
 type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; redo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: Queue | null; regrade: Target[] | null; recheck: string[] };
@@ -162,7 +163,7 @@ export default function App() {
     if (id === classLoad.current) { setStudents(students); note(problems); }
   };
   const loadWorkspace = async () => { const w: Workspace = await invoke('workspace:current'); setWs(w); if (w.first) setAskDefault(true); setCourses(await invoke('course:list')); };
-  useEffect(() => { void attempt(loadWorkspace); }, []);
+  useEffect(() => { void attempt(loadWorkspace).then(() => attempt(reopen)).then(() => setReopened(true)); }, []);
   // Key pages are only rendered while the key is open. keyVersion changes whenever the key is reloaded.
   useEffect(() => {
     if (!keyOpen || !keyPages) return;
@@ -186,7 +187,8 @@ export default function App() {
     if (heldRef.current) await loadAssignment(course, assignment); else closeGrading();
     return true;
   };
-  const change = (fn: () => Promise<unknown>) => attempt(async () => { if (await okToLeave()) await fn(); });
+  const acted = useRef(false); // the user has gone somewhere, so reopening the last place would get in the way
+  const change = (fn: () => Promise<unknown>) => attempt(async () => { acted.current = true; if (await okToLeave()) await fn(); });
   const clearBulk = () => { setBulk(new Set()); lastClassIdx.current = -1; };
   const showCourse = async (c: string) => {
     setCourse(c); setAssignment(''); setClassName(''); clearBulk(); setPlace(COURSE_LEVEL); setGrades(null);
@@ -513,6 +515,26 @@ export default function App() {
       await Promise.all([loadAssignment(s.course, s.score.assignment), loadClass(s.course, s.score.assignment, s.score.className)]); setToOpen(s.score);
     } else if (assignment) await refreshLinks();
   });
+  // Opens the app where it was when it closed. Anything deleted or renamed since then is left out.
+  const [reopened, setReopened] = useState(false);
+  const reopen = async () => {
+    const text = localStorage.getItem('lastPlace'); if (!text) return;
+    let last: LastPlace; try { last = JSON.parse(text); } catch (e) { throw new Error(`Couldn't read where you left off, so GradingDesk opened to the start. (${errorText(e)})`); }
+    const w: Workspace = await invoke('workspace:current');
+    if (last.workspace !== w.path || !(await invoke('course:list')).includes(last.course)) return;
+    const c = last.course, [cls, all]: string[][] = await Promise.all([invoke('class:list', c), invoke('assignment:list', c)]);
+    const cl = cls.includes(last.className) ? last.className : '', a = all.includes(last.assignment) ? last.assignment : '';
+    const p = { ...last.place, cls: cls.includes(last.place.cls) ? last.place.cls : '', assignment: all.includes(last.place.assignment) ? last.place.assignment : '' };
+    if (acted.current) return; await showCourse(c); if (acted.current) return;
+    setPlace(p); setView(last.view); setTrail({ stops: [{ view: last.view, course: c, place: p }], at: 0 }); setAssignment(a); setClassName(cl);
+    await Promise.all([loadAssignment(c, a), loadClass(c, a, cl), last.view === 'gradebook' ? invoke('gradebook:read', c).then(setGrades) : null]);
+    if (!acted.current && a && cl && last.student && last.view === 'grading') setToOpen({ className: cl, student_id: last.student.id, assignment: a, question: last.student.question });
+  };
+  useEffect(() => {
+    if (!reopened || !ws.path) return;
+    const student = grading ? { id: grading.student.student_id, question: questions[grading.qIndex]?.id } : null;
+    localStorage.setItem('lastPlace', JSON.stringify({ workspace: ws.path, view, course, className: grading?.className ?? className, assignment, place, student } satisfies LastPlace));
+  }, [reopened, ws.path, view, course, className, assignment, place, grading?.student.student_id, grading?.className, grading?.qIndex]);
   const stepTo = (by: 1 | -1) => { // skips pages of courses that were deleted or renamed
     let i = trail.at + by; while (trail.stops[i] && trail.stops[i].course && !courses.includes(trail.stops[i].course)) i += by; return trail.stops[i] ? i : null;
   };
