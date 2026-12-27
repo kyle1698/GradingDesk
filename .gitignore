@@ -1,3 +1,12 @@
 node_modules/
 dist/
 dist-electron/
+
+# Student data guard. Nothing in the repo needs these right now.
+# If that changes, ask the user about relaxing this rule. Don't force-add.
+*.pdf
+*.csv
+# JSON a workspace keeps about students: deleted grades, pen marks, page alignment
+.trash/
+marks/
+alignment/

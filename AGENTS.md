@@ -1,5 +1,16 @@
 # GradingDesk — agent notes
 
+## Student data never goes in this repo
+
+This comes before everything else here.
+
+- Never commit student data of any kind: names, IDs, class lists, grades, submissions, scans, marked PDFs, or screenshots showing them. This includes test data that looks real, and commit messages.
+- Workspaces live outside the repo. Don't copy one in, even briefly; use a temp folder for experiments.
+- Tests and docs use obviously made-up students (`Ann`, `Bob`, `001`), built in code rather than loaded from files.
+- `.gitignore` blocks `*.pdf` and `*.csv` because the repo doesn't need any today. If one is ever really needed (say, a made-up test file), ask the user about relaxing the rule first, and prefer a narrow exception like `!tests/fixtures/*.pdf`. Never use `git add -f` to get around it.
+- Before every commit, read `git status` and stage files by name, not with `git add -A` or `git add .`.
+- If student data is ever committed, stop and tell the user before doing anything else. Don't push. Deleting the file in a later commit doesn't remove it from history.
+
 ## What it is
 
 Offline Electron + React/TypeScript desktop app for manual grading: course → assignment → class. One key PDF with a box per question, then student crop vs. key crop side by side, teacher enters points. There is no blank template: the boxes are drawn on the key. No auto grading, no network, no telemetry.
