@@ -80,7 +80,7 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 
 ## Releases
 
-- Raise `version` in `package.json`, push, then run the **Installers** workflow from GitHub's Actions tab. It tests, builds, installs and starts the app on real Windows and Mac machines, then makes a *draft* release; the user publishes it. Notes for testers: `.github/release-notes.md`.
+- Raise `version` in `package.json` and `package-lock.json`, update the release notes, and title the commit `Release v<version>`. It must be the last commit in the push: that runs the **Installers** workflow instead of **CI**. Installers can also be started from GitHub's Actions tab. It tests, builds, installs and starts the app on real Windows and Mac machines, then makes a *draft* release; the user publishes it. Notes for testers: `.github/release-notes.md`.
 - Unsigned for now. Mac builds are ad-hoc signed (`identity: '-'`) so macOS offers *Open Anyway* instead of calling the app damaged.
 - Installers go in `release/`. Only `pdf-lib` is a real dependency; everything the renderer uses is bundled by Vite, so it belongs in `devDependencies`.
 - `overrides` in `package.json` forces newer `tar`, `minimatch` and `semver` than electron-builder asks for, because its versions have known security issues. Drop them once `npm audit` is clean without them.

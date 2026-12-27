@@ -1,8 +1,10 @@
+# Checks every push, except releases: installers.yml runs the same checks on those.
 name: CI
 on: [push, pull_request]
 permissions: { contents: read }
 jobs:
   build:
+    if: "!startsWith(github.event.head_commit.message, 'Release v')"
     strategy:
       fail-fast: false
       matrix: { os: [macos-latest, windows-latest] }

@@ -1,10 +1,14 @@
 # Builds the installers, tries them on real Windows and Mac machines, and puts them in a draft release.
-# Start it from the Actions tab: Installers > Run workflow. The version comes from package.json.
+# Runs when the last commit of a push is titled "Release v...", or from the Actions tab: Installers > Run workflow.
+# The version comes from package.json, not the title.
 name: Installers
-on: workflow_dispatch
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
 permissions: { contents: read }
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release v')
     strategy:
       fail-fast: false
       matrix: { include: [{ os: macos-latest, target: --mac }, { os: windows-latest, target: --win }] }
