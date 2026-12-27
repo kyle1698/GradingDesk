@@ -45,7 +45,6 @@ function segmentTotals(seg: Segment, def: AssignmentDef): { total: string; perce
 const gradedIds = (seg: Segment, questions: Question[]) => questions.map(q => q.id).filter(id => (seg.points[id] ?? '') !== '');
 // For a change that could affect any answer, like a new scan.
 export function recheckAll(seg: Segment, questions: Question[]) { seg.recheck = gradedIds(seg, questions); }
-export const needsWork = (seg: Segment | undefined, q: Question): boolean => (seg?.points[q.id] ?? '') === '' || !!seg?.recheck.includes(q.id);
 function staleCell(seg: Segment, questions: Question[]): string {
   const ids = questions.map(q => q.id).filter(id => seg.recheck.includes(id));
   return ids.length === questions.length || ids.some(id => id.includes(BETWEEN)) ? (ids.length ? 'true' : '') : ids.join(BETWEEN); // an ID that can't be listed means rechecking them all

@@ -12,16 +12,17 @@ import { KeyPage } from './KeyPage';
 import { parsePoints } from '../core/gradebook';
 import { matchPdfs } from '../core/manifest';
 import { inOrder, validateRegion, missingKeyQuestions, questionsWithoutPoints } from '../core/regions';
-import { gradedQuestions, needsWork, pointsEarned, type Segment } from '../core/courseGradebook';
+import { gradedQuestions, pointsEarned, type Segment } from '../core/courseGradebook';
 import type { PickedFile, Submission } from '../core/submissions';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question, Region } from '../core/types';
 import './styles.css';
 
 type Student = ManifestEntry & { file?: string; segment?: Segment };
 type Views = { studentViews: View[]; keyViews: View[]; notice: string };
+type Queue = { classes: string[]; only: 'ungraded' | 'recheck' };
 type Target = { className: string; id: string };
-type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: string[] | null; regrade: Target[] | null; recheck: string[] };
-// queue: classes being graded in a row. regrade: visit every question, then these students.
+type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: Queue | null; regrade: Target[] | null; recheck: string[] };
+// queue: students being graded in a row. regrade: visit every question, then these students.
 // recheck: questions this student still needs confirmed again.
 type KeySave = { course: string; assignment: string; doc: AnswerKey; warning?: string }; // warning: what saving would erase, shown until the teacher decides
 type Workspace = { path: string; default: string; recents: string[] };
@@ -36,6 +37,8 @@ const losesPoints = (e: unknown) => errorText(e).includes('erases the points');
 const WHOLE: Region = { x: 0, y: 0, width: 1, height: 1 };
 const grow = (r: Region, m: number): Region => ({ x: r.x - m, y: r.y - m, width: r.width + 2 * m, height: r.height + 2 * m });
 const isEmpty = (v?: string) => (v ?? '').trim() === '';
+// Whether a question still has to be visited. Without `only`, both ungraded questions and rechecks count.
+const isDue = (q: Question, points: Record<string, string>, recheck: string[], only?: Queue['only']) => (only !== 'recheck' && isEmpty(points[q.id])) || (only !== 'ungraded' && recheck.includes(q.id));
 
 async function classWork(c: string, a: string, cl: string): Promise<{ students: Student[]; problems: string[] }> {
   const manifest = await invoke('manifest:read', c, cl); const problems: string[] = manifest.issues.map((i: any) => i.message);
@@ -306,7 +309,7 @@ export default function App() {
       notice: fit ? "This question couldn't be lined up with the key reliably, so here is the whole page. The dashed box is a guess." : "This page doesn't look like the key's page, so here is the whole page. Check that the pages are in order." };
   };
   const prepare = (list: Student[], cls: string) => aligner.prepare(list.filter(s => s.file).map(s => [course, assignment, cls, s.file!]));
-  const openStudent = async (student: Student, cls: string, qIndex: number, queue: string[] | null, regrade: Target[] | null = null): Promise<boolean> => {
+  const openStudent = async (student: Student, cls: string, qIndex: number, queue: Queue | null, regrade: Target[] | null = null): Promise<boolean> => {
     if (!student.file) { note([`No PDF for ${student.student_id}`]); return false; }
     const id = ++gradingLoad.current; const path = [course, assignment, cls, student.file];
     pdfs.drop([keyPath, path]); setOpening(`Opening ${student.student_id}…`);
@@ -345,13 +348,14 @@ export default function App() {
     if (!targets.length) { setGradeStatus('No student has a PDF yet.'); return; }
     await regradeNext(targets);
   };
-  const nextInQueue = async (queue: string[]) => {
-    let skipped = 0;
-    for (const cls of queue) {
+  const nextInQueue = async (queue: Queue) => {
+    let skipped = 0, rechecks = 0;
+    for (const cls of queue.classes) {
       const { students, problems } = await classWork(course, assignment, cls); note(problems); prepare(students, cls);
       for (const s of students) {
         if (!s.file && !s.segment?.present) continue; // N/A
-        const qIndex = questions.findIndex(q => needsWork(s.segment, q)); if (qIndex < 0) continue;
+        if (s.segment?.recheck.length) rechecks++;
+        const qIndex = questions.findIndex(q => isDue(q, s.segment?.points ?? {}, s.segment?.recheck ?? [], queue.only)); if (qIndex < 0) continue;
         if (s.file && await openStudent(s, cls, qIndex, queue)) {
           await follow(cls);
           return;
@@ -359,7 +363,8 @@ export default function App() {
         skipped++;
       }
     }
-    closeGrading(); setGradeStatus(skipped ? `Done, except ${skipped} student(s) with a missing or unreadable PDF.` : 'All graded.');
+    const left = queue.only === 'ungraded' && rechecks ? ` ${rechecks} student(s) need a recheck.` : '';
+    closeGrading(); setGradeStatus((skipped ? `Done, except ${skipped} student(s) with a missing or unreadable PDF.` : queue.only === 'recheck' ? 'All rechecked.' : 'All graded.') + left);
   };
   const setStrokes = (change: (old: Stroke[]) => Stroke[]) => setGrading(g => g && { ...g, dirty: true, strokes: change(g.strokes), undo: [...g.undo, g.strokes] });
   const undoStroke = () => setGrading(g => g && g.undo.length ? { ...g, dirty: true, strokes: g.undo[g.undo.length - 1], undo: g.undo.slice(0, -1) } : g);
@@ -397,7 +402,7 @@ export default function App() {
       return;
     }
     const order = questions.map((_, i) => (grading.qIndex + 1 + i) % questions.length); // later questions first, current one last
-    const next = order.find(i => isEmpty(points[questions[i].id]) || recheck.includes(questions[i].id));
+    const next = order.find(i => isDue(questions[i], points, recheck, grading.queue?.only));
     if (next !== undefined) { if (next !== grading.qIndex) await showQuestion(grading, next); }
     else if (grading.queue) await nextInQueue(grading.queue);
     else closeGrading();
@@ -421,7 +426,7 @@ export default function App() {
     const s = byId.get(id)!; if (!assignment) return;
     if (!canGrade) { setGradeStatus(''); return; } // the reason is already shown next to Grade
     if (!s.file) { setGradeStatus(`${id} has no PDF yet. Use Upload student submissions.`); return; }
-    const first = questions.findIndex(q => needsWork(s.segment, q));
+    const first = questions.findIndex(q => isDue(q, s.segment?.points ?? {}, s.segment?.recheck ?? []));
     void change(() => openStudent(s, className, Math.max(0, first), null, first < 0 ? [] : null));
   };
   const studentBadge = (id: string) => {
@@ -488,9 +493,10 @@ export default function App() {
         <div className="bar-row"><h4>Grading</h4><span>{opening || gradeStatus} {whyNot}</span>{aligning && <span className="badge">{aligning}</span>}</div>
         <div className="bar-row">
           <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button>
-          <button title="Only what isn't graded yet or needs a recheck" onClick={() => change(() => nextInQueue(gradeOrder))} disabled={!!keyProblem || uploading || !linked.length}>Grade remaining</button>
+          <button title="Only questions without points yet" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'ungraded' }))} disabled={!!keyProblem || uploading || !linked.length}>Grade remaining</button>
           <button title="Every question of every student, including those already graded" onClick={() => change(() => gradeAll(gradeOrder))} disabled={!!keyProblem || uploading || !linked.length}>Grade all</button>
-          {toRecheck.length > 0 && <button title="Accept the points as they are, for key changes that don't affect grades" onClick={confirmAllRechecks} disabled={uploading}>Confirm all rechecks ({toRecheck.length})</button>}
+          {toRecheck.length > 0 && <button title="Only questions that changed after they were graded" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'recheck' }))} disabled={!!keyProblem || uploading}>Recheck ({toRecheck.length})</button>}
+          {toRecheck.length > 0 && <button title="Accept the points as they are, for key changes that don't affect grades" onClick={confirmAllRechecks} disabled={uploading}>Confirm all rechecks</button>}
           {markedCount > 0 && <button onClick={openMarked}>Marked PDFs ({markedCount})</button>}</div>
       </div>
     </div>}
