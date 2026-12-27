@@ -1,375 +1,411 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
-import { promises as fs } from 'fs';
+// Main process: all file access, one IPC handler per action.
+// Assumes gradebook.csv columns always match assignments/*/key.json, so anything that
+// changes one must change the other in the same handler.
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
+import { constants, existsSync, promises as fs } from 'fs';
 import path from 'path';
-import { validateName, assertUniqueCaseInsensitive } from '../core/names';
-import { parseManifest, manifestToCsv } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, type CourseBook, type Defs } from '../core/courseGradebook';
+import { validateName } from '../core/names';
+import { parseManifest, manifestToCsv, matchPdfs } from '../core/manifest';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
-import type { GradeRow, KeyDoc, Question } from '../core/types';
-import { validateAssignmentBundle } from '../core/bundle';
+import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
+import { validateAnswerKey } from '../core/bundle';
+import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
 
+type Settings = { workspace?: string; recents?: string[] };
 const defaultRoot = () => path.join(app.getPath('userData'), 'courses');
 let currentRoot = defaultRoot();
 const root = () => currentRoot;
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-async function loadSettings(): Promise<{ workspace?: string; recents?: string[] }> {
-  try { return JSON.parse(await fs.readFile(settingsFile(), 'utf8')); } catch { return {}; }
-}
-async function saveSettings(s: { workspace?: string; recents?: string[] }) {
-  await fs.mkdir(path.dirname(settingsFile()), { recursive: true });
-  const tmp = `${settingsFile()}.tmp-${process.pid}`;
-  await fs.writeFile(tmp, JSON.stringify(s, null, 2), 'utf8'); await fs.rename(tmp, settingsFile());
-}
-async function persistWorkspace() {
-  const s = await loadSettings();
-  const recents = pruneRecents(updateRecents(s.recents ?? [], currentRoot), p => { try { return require('fs').existsSync(p); } catch { return false; } });
-  // existsSync check above is sync; pruneRecents expects predicate - use it (require available in CJS main)
-  await saveSettings({ workspace: currentRoot, recents });
+const courseDir = (course: string) => path.join(root(), course);
+const assignmentDir = (course: string, assignment: string) => path.join(root(), course, 'assignments', assignment);
+const manifestFile = (course: string, className: string) => path.join(root(), course, 'manifests', `${className}.csv`);
+const gbFile = (course: string) => path.join(root(), course, 'gradebook.csv');
+
+// Resolves to the fallback only when the path doesn't exist; every other failure is thrown.
+async function ifMissing<T>(work: Promise<T>, fallback: T): Promise<T> {
+  try { return await work; } catch (e: any) { if (e?.code === 'ENOENT') return fallback; throw e; }
 }
 async function atomicWrite(file: string, data: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
   await fs.writeFile(tmp, data, 'utf8'); await fs.rename(tmp, file);
 }
-async function listDir(dir: string): Promise<string[]> { try { return (await fs.readdir(dir, { withFileTypes: true })).filter(d => d.isFile()).map(d => d.name); } catch { return []; } }
-async function listDirs(dir: string): Promise<string[]> { try { return (await fs.readdir(dir, { withFileTypes: true })).filter(d => d.isDirectory()).map(d => d.name); } catch { return []; } }
-async function readJson<T>(file: string): Promise<T | null> { try { return JSON.parse(await fs.readFile(file, 'utf8')) as T; } catch { return null; } }
-async function exists(p: string): Promise<boolean> { try { await fs.access(p); return true; } catch { return false; } }
-function requireParent(dir: string, label: string) { /* checked async by callers */ }
-async function assertDir(p: string, label: string) { if (!(await exists(p))) throw new Error(`${label} does not exist: ${p}`); }
-async function assertUniqueIn(dir: string, name: string, kind: string, isDir: boolean) {
-  const entries = isDir ? await listDirs(dir) : await listDir(dir);
-  if (entries.some(n => n.toLowerCase() === name.toLowerCase())) throw new Error(`${kind} already exists: ${name}`);
-}
-async function moveToTrash(src: string, name: string) {
-  const dest = trashPath(root(), name, new Date().toISOString());
+async function atomicCopy(src: string, dest: string) {
+  if (path.resolve(src) === path.resolve(dest)) return;
   await fs.mkdir(path.dirname(dest), { recursive: true });
-  await fs.rename(src, dest); return dest;
+  const tmp = `${dest}.tmp-${process.pid}`;
+  await fs.copyFile(src, tmp); await fs.rename(tmp, dest);
 }
-const gbFile = (course: string) => path.join(root(), course, 'gradebook.csv');
+const listDir = async (dir: string) => (await ifMissing(fs.readdir(dir, { withFileTypes: true }), [])).filter(d => d.isFile()).map(d => d.name);
+const listDirs = async (dir: string) => (await ifMissing(fs.readdir(dir, { withFileTypes: true }), [])).filter(d => d.isDirectory()).map(d => d.name);
+async function assertDir(p: string, label: string) { if (!existsSync(p)) throw new Error(`${label} does not exist: ${p}`); }
+async function assertUniqueDir(dir: string, name: string, kind: string) {
+  if ((await listDirs(dir)).some(n => n.toLowerCase() === name.toLowerCase())) throw new Error(`${kind} already exists: ${name}`);
+}
+function assertName(name: string) { const err = validateName(name); if (err) throw new Error(err); }
+
+async function loadSettings(): Promise<Settings> {
+  const text = await ifMissing(fs.readFile(settingsFile(), 'utf8'), '{}');
+  try { return JSON.parse(text); }
+  catch {
+    // Settings only hold the last workspace and recents, so start fresh, but say so and keep the bad file.
+    await fs.rename(settingsFile(), `${settingsFile()}.damaged`);
+    dialog.showErrorBox('GradeDesk settings were damaged', `Your recent workspaces list was reset. The old file was kept as ${settingsFile()}.damaged. No courses or grades were changed.`);
+    return {};
+  }
+}
+async function useWorkspace(p: string) {
+  if (!existsSync(p)) throw new Error(`Workspace folder does not exist: ${p}`);
+  currentRoot = p;
+  const s = await loadSettings();
+  await atomicWrite(settingsFile(), JSON.stringify({ workspace: p, recents: pruneRecents(updateRecents(s.recents ?? [], p), existsSync) }, null, 2));
+  return { path: p, default: defaultRoot() };
+}
+
+async function readKey(dir: string): Promise<{ questions: Question[]; key: KeyDoc } | null> {
+  const file = path.join(dir, 'key.json');
+  const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null);
+  if (text === null) return null;
+  try { return validateAnswerKey(JSON.parse(text)); } catch (e: any) { throw new Error(`Cannot read ${file}: ${e?.message ?? e}`); }
+}
 async function loadDefs(course: string): Promise<Defs> {
   const defs: Defs = {};
-  for (const a of await listDirs(path.join(root(), course, 'assignments'))) {
-    const t = await readJson<{ questions: Question[] }>(path.join(root(), course, 'assignments', a, 'template.json'));
-    const k = await readJson<KeyDoc>(path.join(root(), course, 'assignments', a, 'key.json'));
-    defs[a] = { questions: t?.questions ?? [], key: k ?? { maxPoints: {} } };
-  }
+  for (const a of await listDirs(path.join(courseDir(course), 'assignments'))) defs[a] = (await readKey(assignmentDir(course, a))) ?? { questions: [], key: { maxPoints: {} } };
   return defs;
 }
 async function loadBook(course: string): Promise<CourseBook> {
   const defs = await loadDefs(course);
-  let text: string;
-  try { text = await fs.readFile(gbFile(course), 'utf8'); }
-  catch (e: any) {
-    if (e?.code === 'ENOENT') return emptyBook();
-    throw new Error(`Cannot read gradebook for course '${course}' at ${gbFile(course)}: ${e?.message ?? e}`);
+  const text = await ifMissing<string | null>(fs.readFile(gbFile(course), 'utf8'), null);
+  if (text === null) {
+    if (!Object.keys(defs).length) return emptyBook();
+    throw new Error(`Gradebook is missing for course '${course}': ${gbFile(course)}. No changes were made.`);
   }
   try { return parseCourseGradebook(text, defs); }
   catch (e: any) {
-    // Never silently fall back to an empty book: that hides the real problem
-    // (e.g. an assignment folder with no column group) behind "Unknown assignment".
+    // Never fall back to an empty book: the next save would erase every grade.
     const actual = text.split(/\r?\n/, 1)[0] ?? '';
     throw new Error(`Gradebook for course '${course}' at ${gbFile(course)} does not match the assignments on disk (${Object.keys(defs).join(', ') || 'none'}): ${e?.message ?? e}. Expected header: ${expectedHeader(defs).join(',')}. Actual first line: ${actual}. No changes were made.`);
   }
 }
-async function saveBook(course: string, book: CourseBook) { await atomicWrite(gbFile(course), serializeCourseGradebook(book, book.defs)); }
-async function gradedCountFor(course: string, assignment: string) {
-  const book = await loadBook(course);
-  return book.rows.filter(r => { const s = r.segments[assignment]; return s?.present && Object.values(s.points).some(v => v !== ''); }).length;
-}
-async function saveAssignmentDef(course: string, assignment: string, questions: Question[], key: KeyDoc, opts: { resetGrades?: boolean } = {}) {
-  const base = path.join(root(), course, 'assignments', assignment);
-  const old = await readJson<{ questions: Question[] }>(path.join(base, 'template.json'));
-  const book = await loadBook(course);
-  const idsChanged = old ? JSON.stringify(old.questions.map(q => q.id).sort()) !== JSON.stringify(questions.map(q => q.id).sort()) : false;
-  if (idsChanged && !opts.resetGrades && book.rows.some(r => { const s = r.segments[assignment]; return s?.present && Object.values(s.points).some(v => v !== ''); }))
-    throw new Error('adding/removing questions will reset all grades for this assignment');
-  await atomicWrite(path.join(base, 'template.json'), JSON.stringify({ questions }, null, 2));
-  await atomicWrite(path.join(base, 'key.json'), JSON.stringify(key, null, 2));
-  if (idsChanged) { if (opts.resetGrades) resetAssignmentGrades(book, assignment); else for (const r of book.rows) { const s = r.segments[assignment]; if (s?.present) s.stale = true; } }
-  else if (old && JSON.stringify(old.questions) !== JSON.stringify(questions)) for (const r of book.rows) { const s = r.segments[assignment]; if (s?.present) s.stale = true; }
-  recomputeAssignment(book, assignment, questions, key); await saveBook(course, book);
-}
-async function readManifestEntries(course: string, className: string) {
-  try { return parseManifest(await fs.readFile(path.join(root(), course, 'manifests', `${className}.csv`), 'utf8')); } catch { return { entries: [] as { student_id: string; name: string }[], issues: [{ kind: 'missing', message: `Missing manifest for class ${className}` }] }; }
-}
-function assertManifestOk(r: { issues: { kind: string }[] }) { if (r.issues.some(i => i.kind === 'missing-headers')) throw new Error('Manifest requires student_id and name headers.'); }
+const saveBook = (course: string, book: CourseBook) => atomicWrite(gbFile(course), serializeCourseGradebook(book, book.defs));
+const gradedCount = (book: CourseBook, assignment: string, className?: string) => book.rows.filter(r => (className === undefined || r.class === className) && hasPoints(r.segments[assignment])).length;
 
-ipcMain.handle('app:root', () => root());
-ipcMain.handle('fs:pick-directory', async () => (await dialog.showOpenDialog({ properties: ['openDirectory'] })).filePaths[0] ?? null);
-ipcMain.handle('fs:pick-files', async (_e, filters: { name: string; extensions: string[] }[]) => (await dialog.showOpenDialog({ properties: ['multiSelections'], filters })).filePaths);
+async function saveKey(course: string, assignment: string, doc: unknown, opts: { resetGrades?: boolean } = {}) {
+  const { questions, key } = validateAnswerKey(doc);
+  const book = await loadBook(course);
+  const old = book.defs[assignment]?.questions ?? [];
+  const ids = (qs: Question[]) => JSON.stringify(qs.map(q => q.id).sort());
+  if (ids(old) !== ids(questions)) {
+    if (gradedCount(book, assignment) && !opts.resetGrades) throw new Error('adding/removing questions will reset all grades for this assignment');
+    resetAssignmentGrades(book, assignment);
+  } else if (JSON.stringify(old) !== JSON.stringify(questions)) {
+    for (const r of book.rows) if (hasPoints(r.segments[assignment])) r.segments[assignment].stale = true;
+  }
+  recomputeAssignment(book, assignment, questions, key);
+  const csv = serializeCourseGradebook(book, book.defs); // can throw, so do it before writing anything
+  const doc2: AnswerKey = { questions, maxPoints: key.maxPoints };
+  await atomicWrite(path.join(assignmentDir(course, assignment), 'key.json'), JSON.stringify(doc2, null, 2));
+  await atomicWrite(gbFile(course), csv);
+}
+async function readManifest(course: string, className: string) {
+  const text = await ifMissing<string | null>(fs.readFile(manifestFile(course, className), 'utf8'), null);
+  if (text === null) return { entries: [] as ManifestEntry[], issues: [{ kind: 'missing', message: `Missing manifest for class ${className}` }] };
+  return parseManifest(text);
+}
+function parseImport(csvText: string) {
+  const r = parseManifest(csvText);
+  if (r.issues.some(i => i.kind === 'missing-headers')) throw new Error('Manifest requires student_id and name headers.');
+  const seen = new Set<string>();
+  return { issues: r.issues, entries: r.entries.filter(e => !seen.has(e.student_id) && seen.add(e.student_id)) }; // first occurrence wins; duplicates are in issues
+}
 
-// Workspaces
-ipcMain.handle('workspace:current', async () => { const s = await loadSettings(); return { path: currentRoot, default: defaultRoot(), recents: pruneRecents(s.recents ?? [], p => { try { return require('fs').existsSync(p); } catch { return false; } }) }; });
-ipcMain.handle('workspace:recent', async (_e, p: string) => {
-  if (!(await exists(p))) throw new Error(`Workspace folder does not exist: ${p}`);
-  currentRoot = p; await persistWorkspace(); return { path: currentRoot, default: defaultRoot() };
+// Every change reads files, edits, then writes them back, so handlers run one at a time.
+let queue: Promise<unknown> = Promise.resolve();
+function handle(channel: string, fn: (...args: any[]) => Promise<unknown>) {
+  ipcMain.handle(channel, (_e: IpcMainInvokeEvent, ...args: any[]) => {
+    const run = queue.then(() => fn(...args));
+    queue = run.catch(() => {}); // the caller gets the error from `run`; this only keeps the queue moving
+    return run;
+  });
+}
+// Dialog handlers stay out of the queue: an open dialog would block everything else.
+let mainWin: BrowserWindow | null = null;
+function win(): BrowserWindow { if (!mainWin || mainWin.isDestroyed()) throw new Error('No main window'); return mainWin; }
+async function pick(options: OpenDialogOptions): Promise<string | null> {
+  return (await pickMany(options))[0] ?? null;
+}
+async function pickMany(options: OpenDialogOptions): Promise<string[]> {
+  const r = await dialog.showOpenDialog(win(), options);
+  return r.canceled ? [] : r.filePaths;
+}
+ipcMain.handle('fs:pick-directory', () => pick({ properties: ['openDirectory'] }));
+ipcMain.handle('fs:pick-file', (_e, filters: { name: string; extensions: string[] }[]) => pick({ properties: ['openFile'], filters }));
+// Picked PDFs, plus everything directly inside picked folders. Only macOS can offer files and folders in one dialog.
+ipcMain.handle('submissions:pick', async (): Promise<PickedFile[]> => {
+  const properties: OpenDialogOptions['properties'] = process.platform === 'darwin' ? ['openFile', 'openDirectory', 'multiSelections'] : ['openFile', 'multiSelections'];
+  const out: PickedFile[] = [];
+  for (const p of await pickMany({ properties, filters: [{ name: 'PDF', extensions: ['pdf'] }] })) {
+    if ((await fs.stat(p)).isDirectory()) out.push(...(await listDir(p)).map(name => ({ path: path.join(p, name), name })));
+    else out.push({ path: p, name: path.basename(p) });
+  }
+  return out;
 });
-ipcMain.handle('workspace:open', async () => {
-  const r = await dialog.showOpenDialog({ properties: ['openDirectory'] });
-  if (r.canceled || !r.filePaths[0]) return null;
-  const p = r.filePaths[0];
-  if (!(await exists(p))) throw new Error(`Workspace folder does not exist: ${p}`);
-  currentRoot = p; await persistWorkspace(); return { path: currentRoot, default: defaultRoot() };
-});
+ipcMain.handle('workspace:open', async () => { const p = await pick({ properties: ['openDirectory'] }); return p && useWorkspace(p); });
 ipcMain.handle('workspace:new', async () => {
-  const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
-  if (r.canceled || !r.filePaths[0]) return null;
-  const p = r.filePaths[0];
-  const entries = await fs.readdir(p).catch(() => [] as string[]);
-  if (entries.length) {
-    const c = await dialog.showMessageBox({ type: 'warning', buttons: ['Cancel', 'Use anyway'], defaultId: 1, message: "This folder isn't empty. Use it as a workspace anyway?" });
+  const p = await pick({ properties: ['openDirectory', 'createDirectory'] });
+  if (!p) return null;
+  if ((await fs.readdir(p)).length) {
+    const c = await dialog.showMessageBox(win(), { type: 'warning', buttons: ['Cancel', 'Use anyway'], defaultId: 1, cancelId: 0, message: "This folder isn't empty. Use it as a workspace anyway?" });
     if (c.response !== 1) return null;
   }
-  try { await fs.mkdir(path.join(p, '.keep'), { recursive: true }); } catch { throw new Error(`Workspace folder is not writable: ${p}`); }
-  currentRoot = p; await persistWorkspace(); return { path: currentRoot, default: defaultRoot() };
+  try { await fs.access(p, constants.W_OK); } catch { throw new Error(`Workspace folder is not writable: ${p}`); }
+  return useWorkspace(p);
 });
-ipcMain.handle('workspace:reset', async () => { currentRoot = defaultRoot(); await fs.mkdir(currentRoot, { recursive: true }); await persistWorkspace(); return { path: currentRoot, default: defaultRoot() }; });
-
-// Courses / assignments / classes
-ipcMain.handle('course:create', async (_e, name: string) => {
-  const err = validateName(name); if (err) throw new Error(err);
-  await assertUniqueIn(root(), name, 'Course', true);
-  const dir = path.join(root(), name);
-  await fs.mkdir(path.join(dir, 'manifests'), { recursive: true }); await fs.mkdir(path.join(dir, 'assignments'), { recursive: true });
-  await atomicWrite(gbFile(name), serializeCourseGradebook(emptyBook(), {})); return dir;
-});
-ipcMain.handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.')).sort());
-ipcMain.handle('assignment:create', async (_e, course: string, name: string) => {
-  const err = validateName(name); if (err) throw new Error(err);
-  await assertDir(path.join(root(), course), 'Course');
-  await assertUniqueIn(path.join(root(), course, 'assignments'), name, 'Assignment', true);
-  const base = path.join(root(), course, 'assignments', name);
-  // Load first: if the gradebook is unreadable, fail loudly without leaving
-  // a folder behind that would make every later load fail too.
-  const book = await loadBook(course);
-  await fs.mkdir(base, { recursive: true });
-  addAssignment(book, name, [], { maxPoints: {} }); await saveBook(course, book);
-  return base;
-});
-ipcMain.handle('assignment:list', async (_e, course: string) => (await listDirs(path.join(root(), course, 'assignments'))).sort());
-ipcMain.handle('class:create', async (_e, course: string, name: string) => {
-  const err = validateName(name); if (err) throw new Error(err);
-  await assertDir(path.join(root(), course), 'Course');
-  const manifests = await listDir(path.join(root(), course, 'manifests'));
-  if (manifests.some(f => f.replace(/\.csv$/i, '').toLowerCase() === name.toLowerCase())) throw new Error(`Class already exists: ${name}`);
-  await atomicWrite(path.join(root(), course, 'manifests', `${name}.csv`), manifestToCsv([]));
-  return name;
-});
-ipcMain.handle('assignment:linked', async (_e, course: string, assignment: string) => {
-  const book = await loadBook(course);
-  const out = [];
-  for (const name of (await listDirs(path.join(root(), course, 'assignments', assignment))).sort()) {
-    if (!(await exists(path.join(root(), course, 'manifests', `${name}.csv`)))) continue;
-    out.push({ name, gradedCount: book.rows.filter(r => r.class === name && r.segments[assignment]?.present && Object.values(r.segments[assignment].points).some(v => v !== '')).length });
-  }
-  return out;
-});
-ipcMain.handle('class:list', async (_e, course: string) => {
-  const out: { name: string; count: number }[] = [];
-  for (const f of (await listDir(path.join(root(), course, 'manifests'))).filter(f => /\.csv$/i.test(f)).sort()) {
-    const m = await readManifestEntries(course, f.replace(/\.csv$/i, '')); out.push({ name: f.replace(/\.csv$/i, ''), count: m.entries.length });
-  }
-  return out;
-});
-ipcMain.handle('manifest:preview', async (_e, course: string, className: string, csvText: string) => {
-  const r = parseManifest(csvText); assertManifestOk(r);
-  const old = await readManifestEntries(course, className);
-  const book = await loadBook(course);
-  const seen = new Set<string>(); const entries = r.entries.filter(e => !seen.has(e.student_id) && seen.add(e.student_id));
-  const { added, removed, renamed } = applyManifestReplace(JSON.parse(JSON.stringify(book)), className, old.entries, entries);
-  return { added, removed, renamed, issues: r.issues, entries: r.entries };
-});
-ipcMain.handle('manifest:replace', async (_e, course: string, className: string, csvText: string) => {
-  const r = parseManifest(csvText); assertManifestOk(r);
-  const old = await readManifestEntries(course, className);
-  const seen = new Set<string>(); const entries = r.entries.filter(e => !seen.has(e.student_id) && seen.add(e.student_id));
-  const book = await loadBook(course);
-  const res = applyManifestReplace(book, className, old.entries, entries);
-  await atomicWrite(path.join(root(), course, 'manifests', `${className}.csv`), manifestToCsv(entries));
-  await saveBook(course, res.book);
-  return { ...res, entries, issues: r.issues };
-});
-ipcMain.handle('manifest:read', async (_e, course: string, className: string) => readManifestEntries(course, className));
-ipcMain.handle('fs:read-text', async (_e, file: string) => fs.readFile(file, 'utf8'));
-ipcMain.handle('assignment:link', async (_e, course: string, assignment: string, className: string) => {
-  if (!(await exists(path.join(root(), course, 'manifests', `${className}.csv`)))) throw new Error(`Cannot link: no manifest for class ${className} in course '${course}'`);
-  const base = path.join(root(), course, 'assignments', assignment);
-  if (!(await exists(base))) throw new Error(`Cannot link: assignment '${assignment}' does not exist for course '${course}' (no folder at ${base}). Create it with + New first.`);
-  const m = await readManifestEntries(course, className);
-  const book = await loadBook(course); // parse errors surface verbatim, with expected vs. actual header
-  if (!book.order.includes(assignment)) throw new Error(`Cannot link: assignment '${assignment}' exists on disk at ${base} but has no column group in ${gbFile(course)} (gradebook assignments: ${book.order.join(', ') || 'none'}). Create it via + New so its column group is added, then link again.`);
-  linkClass(book, assignment, className, m.entries);
-  await fs.mkdir(path.join(base, className), { recursive: true });
-  await saveBook(course, book);
-});
-ipcMain.handle('assignment:unlink', async (_e, course: string, assignment: string, className: string) => {
-  const dir = path.join(root(), course, 'assignments', assignment, className);
-  const pdfCount = (await listDir(dir)).filter(f => /\.pdf$/i.test(f)).length;
-  const book = await loadBook(course);
-  const gradedCount = book.rows.filter(r => r.class === className && r.segments[assignment]?.present && Object.values(r.segments[assignment].points).some(v => v !== '')).length;
-  for (const r of book.rows) if (r.class === className) delete r.segments[assignment];
-  if (await exists(dir)) await moveToTrash(dir, `${assignment}-${className}`);
-  await saveBook(course, book);
-  return { pdfCount, gradedCount };
-});
-ipcMain.handle('grade:read', async (_e, course: string, assignment: string, className: string, student_id: string) => {
-  const book = await loadBook(course); const row = book.rows.find(r => r.class === className && r.student_id === student_id);
-  return row?.segments[assignment] ?? { present: false, points: {}, stale: false };
-});
-ipcMain.handle('grade:save', async (_e, course: string, assignment: string, className: string, student_id: string, points: Record<string, string>) => {
-  const base = path.join(root(), course, 'assignments', assignment);
-  const t = await readJson<{ questions: Question[] }>(path.join(base, 'template.json')); const k = await readJson<KeyDoc>(path.join(base, 'key.json'));
-  if (!t || !k) throw new Error('Template and key must be saved before grading.');
-  const book = await loadBook(course); upsertGrade(book, className, student_id, assignment, points, t.questions, k); await saveBook(course, book);
-  return book.rows.find(r => r.class === className && r.student_id === student_id)?.segments[assignment];
-});
-ipcMain.handle('template:save', async (_e, course: string, assignment: string, questions: Question[], key: KeyDoc, opts: { resetGrades?: boolean } = {}) => {
-  if (!key) throw new Error('template:save requires key.');
-  await saveAssignmentDef(course, assignment, questions, key, opts);
-});
-
-ipcMain.handle('assignment:read', async (_e, course: string, assignment: string) => {
-  const base = path.join(root(), course, 'assignments', assignment);
-  const template = await readJson<{ questions: Question[] }>(path.join(base, 'template.json'));
-  const key = await readJson<KeyDoc>(path.join(base, 'key.json'));
-  return { template, key, hasTemplatePdf: (await listDir(base)).includes('template.pdf'), hasKeyPdf: (await listDir(base)).includes('key.pdf'), gradedCount: await gradedCountFor(course, assignment) };
-});
-ipcMain.handle('gda:export', async (_e, course: string, assignment: string) => {
-  const base = path.join(root(), course, 'assignments', assignment);
-  const r = await dialog.showSaveDialog({ title: 'Export .gda bundle', defaultPath: `${assignment}.gda` });
-  if (r.canceled || !r.filePath) return null;
-  const dest = r.filePath.endsWith('.gda') ? r.filePath : `${r.filePath}.gda`;
-  if (await exists(dest)) { const c = await dialog.showMessageBox({ type: 'warning', buttons: ['Cancel', 'Overwrite'], defaultId: 0, message: `Overwrite existing ${dest}?` }); if (c.response !== 1) return null; await fs.rm(dest, { recursive: true, force: true }); }
-  await fs.mkdir(dest, { recursive: true });
-  for (const f of ['template.pdf', 'key.pdf', 'template.json', 'key.json']) { if (!(await exists(path.join(base, f)))) throw new Error(`Cannot export: missing ${f}`); await fs.copyFile(path.join(base, f), path.join(dest, f)); }
-  return dest;
-});
-ipcMain.handle('gda:import', async (_e, course: string, assignment: string, dir: string) => {
-  const template = await readJson(path.join(dir, 'template.json')); const key = await readJson(path.join(dir, 'key.json'));
-  if (!template || !key) throw new Error('Invalid .gda bundle: missing template.json or key.json.');
-  const { questions, key: validatedKey } = validateAssignmentBundle(template, key);
-  if (!(await exists(path.join(dir, 'template.pdf')))) throw new Error('Invalid .gda bundle: template.pdf is required.');
-  const base = path.join(root(), course, 'assignments', assignment);
-  await fs.mkdir(base, { recursive: true });
-  await fs.copyFile(path.join(dir, 'template.pdf'), path.join(base, 'template.pdf'));
-  if (await exists(path.join(dir, 'key.pdf'))) await fs.copyFile(path.join(dir, 'key.pdf'), path.join(base, 'key.pdf'));
-  await saveAssignmentDef(course, assignment, questions, validatedKey);
-  return { questions, key: validatedKey };
-});
-ipcMain.handle('pdf:copy', async (_e, src: string, course: string, assignment: string, destName: string) => {
-  const dest = path.join(root(), course, 'assignments', assignment, destName);
-  await fs.mkdir(path.dirname(dest), { recursive: true }); await fs.copyFile(src, dest); return dest;
-});
-ipcMain.handle('pdf:list', async (_e, course: string, assignment: string, className: string) => listDir(path.join(root(), course, 'assignments', assignment, className)));
-// pdf:read(course, assignment, file, className='') — empty className reads assignment root (template/key PDFs).
-ipcMain.handle('pdf:read', async (_e, course: string, assignment: string, file: string, className = '') => {
-  const buf = await fs.readFile(className ? path.join(root(), course, 'assignments', assignment, className, file) : path.join(root(), course, 'assignments', assignment, file));
-  return buf.toString('base64');
-});
-// Soft delete + rename
-ipcMain.handle('course:delete', async (_e, course: string) => moveToTrash(path.join(root(), course), course));
-ipcMain.handle('assignment:delete', async (_e, course: string, assignment: string) => {
-  const book = await loadBook(course); const { book: nb, segment } = removeAssignment(book, assignment); await saveBook(course, nb);
-  const dest = trashPath(root(), assignment, new Date().toISOString());
-  await fs.mkdir(dest, { recursive: true });
-  await fs.writeFile(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment }, null, 2), 'utf8');
-  await fs.rename(path.join(root(), course, 'assignments', assignment), path.join(dest, 'folder'));
-  return dest;
-});
-ipcMain.handle('class:delete', async (_e, course: string, className: string) => {
-  const book = await loadBook(course); const { book: nb, rows } = extractClassRows(book, className); await saveBook(course, nb);
-  const dest = trashPath(root(), className, new Date().toISOString());
-  await fs.mkdir(dest, { recursive: true });
-  await fs.writeFile(path.join(dest, 'gradebook-rows.json'), JSON.stringify({ course, className, rows }, null, 2), 'utf8');
-  const manifest = path.join(root(), course, 'manifests', `${className}.csv`);
-  if (await exists(manifest)) await fs.rename(manifest, path.join(dest, 'manifest.csv'));
-  for (const a of await listDirs(path.join(root(), course, 'assignments'))) {
-    const folder = path.join(root(), course, 'assignments', a, className);
-    if (await exists(folder)) await fs.rename(folder, path.join(dest, a));
-  }
-  return dest;
-});
-async function renameChecked(from: string, to: string, label: string) {
-  const err = validateName(path.basename(to)); if (err) throw new Error(err);
-  if (await exists(to)) throw new Error(`${label} already exists: ${path.basename(to)}`);
-  await fs.rename(from, to);
-}
-ipcMain.handle('course:rename', async (_e, course: string, newName: string) => {
-  const err = validateName(newName); if (err) throw new Error(err);
-  await assertUniqueIn(root(), newName, 'Course', true);
-  await renameChecked(path.join(root(), course), path.join(root(), newName), 'Course');
-});
-ipcMain.handle('assignment:rename', async (_e, course: string, assignment: string, newName: string) => {
-  const err = validateName(newName); if (err) throw new Error(err);
-  await assertUniqueIn(path.join(root(), course, 'assignments'), newName, 'Assignment', true);
-  await renameChecked(path.join(root(), course, 'assignments', assignment), path.join(root(), course, 'assignments', newName), 'Assignment');
-});
-ipcMain.handle('class:rename', async (_e, course: string, oldName: string, newName: string) => {
-  const err = validateName(newName); if (err) throw new Error(err);
-  const assignments = await listDirs(path.join(root(), course, 'assignments'));
-  const targets = classRenameTargets(assignments, oldName, newName);
-  // Collect first, fail before moving if any target collides (case-insensitive check via existing names).
-  const existing = new Set<string>();
-  for (const t of targets) { const p = path.join(root(), course, t.to); if (await exists(p)) existing.add(t.to); }
-  const collisions = findCollisions(targets, existing);
-  if (collisions.length) throw new Error(`Rename target already exists: ${collisions[0]}`);
-  for (const t of targets) { const from = path.join(root(), course, t.from); if (await exists(from)) await fs.rename(from, path.join(root(), course, t.to)); }
-  const book = await loadBook(course); for (const r of book.rows) if (r.class === oldName) r.class = newName; await saveBook(course, book);
-});
-ipcMain.handle('trash:list', async () => (await listDirs(path.join(root(), '.trash'))).sort());
-ipcMain.handle('trash:restore', async (_e, entry: string) => {
-  const src = path.join(root(), '.trash', entry);
-  if (!(await exists(src))) throw new Error(`Trash entry missing: ${entry}`);
-  const segFile = path.join(src, 'gradebook-segment.json');
-  if (await exists(segFile)) {
-    const meta = JSON.parse(await fs.readFile(segFile, 'utf8'));
-    if (await exists(path.join(root(), meta.course, 'assignments', meta.assignment))) throw new Error(`Restore collision: assignment already exists: ${meta.assignment}`);
-    const book = await loadBook(meta.course);
-    const t = await readJson<{ questions: Question[] }>(path.join(src, 'folder', 'template.json')); const k = await readJson<KeyDoc>(path.join(src, 'folder', 'key.json'));
-    book.defs[meta.assignment] = { questions: t?.questions ?? [], key: k ?? { maxPoints: {} } };
-    restoreAssignment(book, meta.segment); await saveBook(meta.course, book);
-    await fs.rename(path.join(src, 'folder'), path.join(root(), meta.course, 'assignments', meta.assignment));
-    await fs.rm(src, { recursive: true, force: true }); return meta.assignment;
-  }
-  const rowsFile = path.join(src, 'gradebook-rows.json');
-  if (await exists(rowsFile)) {
-    const meta = JSON.parse(await fs.readFile(rowsFile, 'utf8'));
-    if (await exists(path.join(root(), meta.course, 'manifests', `${meta.className}.csv`))) throw new Error(`Restore collision: class already exists: ${meta.className}`);
-    const book = await loadBook(meta.course); restoreClassRows(book, meta.rows); await saveBook(meta.course, book);
-    if (await exists(path.join(src, 'manifest.csv'))) await fs.rename(path.join(src, 'manifest.csv'), path.join(root(), meta.course, 'manifests', `${meta.className}.csv`));
-    for (const a of await listDirs(path.join(src))) { if (a === 'gradebook-rows.json') continue; const dest = path.join(root(), meta.course, 'assignments', a, meta.className); await fs.mkdir(path.dirname(dest), { recursive: true }); await fs.rename(path.join(src, a), dest); }
-    await fs.rm(src, { recursive: true, force: true }); return meta.className;
-  }
-  const name = entry.replace(/^\d{4}-\d{2}-\d{2}T[\d-]+-/, '');
-  const dest = path.join(root(), name);
-  if (await exists(dest)) throw new Error(`Restore target already exists: ${name}`);
-  await fs.rename(src, dest); return dest;
-});
-
-let mainWin: BrowserWindow | null = null;
 ipcMain.handle('window:set-min-width', (_e, minWidth: number) => {
   if (!Number.isInteger(minWidth) || minWidth < 500) throw new Error(`Invalid minWidth: ${minWidth}`);
-  if (!mainWin || mainWin.isDestroyed()) throw new Error('No main window');
-  mainWin.setMinimumSize(minWidth, 400);
+  win().setMinimumSize(minWidth, 400);
 });
-function createWindow() {
-  const win = new BrowserWindow({ width: 1280, height: 860, minWidth: 500, minHeight: 400, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
-  mainWin = win;
-  win.loadURL(process.env.VITE_DEV_SERVER_URL ?? 'file://' + path.join(__dirname, '../../../dist/index.html'));
-  if (process.env.GRADINGAPP_SCREENSHOT) {
-    win.webContents.on('did-finish-load', async () => {
-      await new Promise(r => setTimeout(r, 800));
-      const img = await win.webContents.capturePage();
-      await fs.writeFile(process.env.GRADINGAPP_SCREENSHOT!, img.toPNG());
-      app.quit();
-    });
+
+handle('workspace:current', async () => ({ path: root(), default: defaultRoot(), recents: pruneRecents((await loadSettings()).recents ?? [], existsSync) }));
+handle('workspace:recent', useWorkspace);
+handle('workspace:reset', async () => { await fs.mkdir(defaultRoot(), { recursive: true }); return useWorkspace(defaultRoot()); });
+
+// Courses
+handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.')).sort());
+handle('course:create', async (name: string) => {
+  assertName(name); await assertUniqueDir(root(), name, 'Course');
+  await fs.mkdir(path.join(courseDir(name), 'manifests'), { recursive: true }); await fs.mkdir(path.join(courseDir(name), 'assignments'), { recursive: true });
+  await saveBook(name, emptyBook());
+});
+handle('course:rename', async (course: string, newName: string) => {
+  assertName(newName); await assertUniqueDir(root(), newName, 'Course');
+  await fs.rename(courseDir(course), courseDir(newName));
+});
+handle('course:delete', async (course: string) => {
+  const dest = trashPath(root(), course, new Date().toISOString());
+  await fs.mkdir(path.dirname(dest), { recursive: true }); await fs.rename(courseDir(course), dest);
+});
+
+// Assignments
+handle('assignment:list', async (course: string) => (await listDirs(path.join(courseDir(course), 'assignments'))).sort());
+handle('assignment:create', async (course: string, name: string) => {
+  assertName(name); await assertDir(courseDir(course), 'Course');
+  await assertUniqueDir(path.join(courseDir(course), 'assignments'), name, 'Assignment');
+  const book = await loadBook(course); // before mkdir: a folder without gradebook columns breaks every later load
+  await fs.mkdir(assignmentDir(course, name), { recursive: true });
+  addAssignment(book, name, [], { maxPoints: {} }); await saveBook(course, book);
+});
+handle('assignment:read', async (course: string, assignment: string) => {
+  const base = assignmentDir(course, assignment); await assertDir(base, 'Assignment');
+  const book = await loadBook(course); const def = book.defs[assignment];
+  return { questions: def.questions, key: def.key, hasKeyPdf: existsSync(path.join(base, 'key.pdf')), gradedCount: gradedCount(book, assignment) };
+});
+handle('assignment:rename', async (course: string, assignment: string, newName: string) => {
+  assertName(newName); await assertUniqueDir(path.join(courseDir(course), 'assignments'), newName, 'Assignment');
+  const book = renameAssignment(await loadBook(course), assignment, newName);
+  await fs.rename(assignmentDir(course, assignment), assignmentDir(course, newName));
+  try { await saveBook(course, book); } catch (e) { await fs.rename(assignmentDir(course, newName), assignmentDir(course, assignment)); throw e; }
+});
+handle('assignment:delete', async (course: string, assignment: string) => {
+  const { book, segment } = removeAssignment(await loadBook(course), assignment);
+  const dest = trashPath(root(), assignment, new Date().toISOString());
+  await atomicWrite(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment }, null, 2));
+  await fs.rename(assignmentDir(course, assignment), path.join(dest, 'folder'));
+  await saveBook(course, book);
+});
+handle('assignment:linked', async (course: string, assignment: string) => {
+  const book = await loadBook(course);
+  return (await listDirs(assignmentDir(course, assignment))).sort().filter(name => existsSync(manifestFile(course, name))).map(name => ({ name, gradedCount: gradedCount(book, assignment, name) }));
+});
+handle('assignment:link', async (course: string, assignment: string, className: string) => {
+  await assertDir(manifestFile(course, className), `Class list for ${className}`);
+  await assertDir(assignmentDir(course, assignment), 'Assignment');
+  const book = linkClass(await loadBook(course), assignment, className, (await readManifest(course, className)).entries);
+  await fs.mkdir(path.join(assignmentDir(course, assignment), className), { recursive: true });
+  await saveBook(course, book);
+});
+handle('assignment:unlink', async (course: string, assignment: string, className: string) => {
+  const book = await loadBook(course);
+  const grades = book.rows.filter(r => r.class === className && hasPoints(r.segments[assignment])).map(r => ({ student_id: r.student_id, name: r.name, ...r.segments[assignment] }));
+  for (const r of book.rows) if (r.class === className) delete r.segments[assignment];
+  const dir = path.join(assignmentDir(course, assignment), className);
+  const dest = trashPath(root(), `${assignment}-${className}`, new Date().toISOString());
+  if (grades.length) await atomicWrite(path.join(dest, 'removed-grades.json'), JSON.stringify({ course, assignment, className, grades }, null, 2));
+  if (existsSync(dir)) { await fs.mkdir(dest, { recursive: true }); await fs.rename(dir, path.join(dest, 'pdfs')); }
+  await saveBook(course, book);
+});
+
+// Key: key.pdf plus key.json (question boxes and max points)
+handle('key:save', (course: string, assignment: string, doc: AnswerKey, opts?: { resetGrades?: boolean }) => saveKey(course, assignment, doc, opts));
+handle('key:upload-pdf', async (src: string, course: string, assignment: string) => {
+  await assertDir(assignmentDir(course, assignment), 'Assignment');
+  await atomicCopy(src, path.join(assignmentDir(course, assignment), 'key.pdf'));
+});
+ipcMain.handle('gda:export', async (_e, course: string, assignment: string) => {
+  const base = assignmentDir(course, assignment); const files = ['key.pdf', 'key.json'];
+  for (const f of files) if (!existsSync(path.join(base, f))) throw new Error(`Cannot export: missing ${f}`);
+  const r = await dialog.showSaveDialog(win(), { title: 'Export .gda bundle', defaultPath: `${assignment}.gda` });
+  if (r.canceled || !r.filePath) return null;
+  const dest = r.filePath.endsWith('.gda') ? r.filePath : `${r.filePath}.gda`;
+  if (existsSync(dest)) {
+    const c = await dialog.showMessageBox(win(), { type: 'warning', buttons: ['Cancel', 'Overwrite'], defaultId: 0, cancelId: 0, message: `Replace the key in the existing bundle ${dest}?` });
+    if (c.response !== 1) return null;
   }
+  for (const f of files) await atomicCopy(path.join(base, f), path.join(dest, f));
+  return dest;
+});
+handle('gda:import', async (course: string, assignment: string, dir: string, opts?: { resetGrades?: boolean }) => {
+  const def = await readKey(dir);
+  if (!def || !existsSync(path.join(dir, 'key.pdf'))) throw new Error('Invalid .gda bundle: it must contain key.pdf and key.json.');
+  await saveKey(course, assignment, { questions: def.questions, maxPoints: def.key.maxPoints }, opts);
+  await atomicCopy(path.join(dir, 'key.pdf'), path.join(assignmentDir(course, assignment), 'key.pdf'));
+});
+
+// Classes
+handle('class:list', async (course: string) => (await listDir(path.join(courseDir(course), 'manifests'))).filter(f => /\.csv$/i.test(f)).map(f => f.replace(/\.csv$/i, '')).sort());
+handle('class:create', async (course: string, name: string) => {
+  assertName(name); await assertDir(courseDir(course), 'Course');
+  if ((await listDir(path.join(courseDir(course), 'manifests'))).some(f => f.replace(/\.csv$/i, '').toLowerCase() === name.toLowerCase())) throw new Error(`Class already exists: ${name}`);
+  await atomicWrite(manifestFile(course, name), manifestToCsv([]));
+});
+handle('class:rename', async (course: string, oldName: string, newName: string) => {
+  assertName(newName);
+  const book = await loadBook(course);
+  const targets = classRenameTargets(await listDirs(path.join(courseDir(course), 'assignments')), oldName, newName);
+  const collisions = findCollisions(targets, new Set(targets.map(t => t.to).filter(to => existsSync(path.join(courseDir(course), to)))));
+  if (collisions.length) throw new Error(`Rename target already exists: ${collisions[0]}`);
+  for (const t of targets) { const from = path.join(courseDir(course), t.from); if (existsSync(from)) await fs.rename(from, path.join(courseDir(course), t.to)); }
+  for (const r of book.rows) if (r.class === oldName) r.class = newName;
+  await saveBook(course, book);
+});
+handle('class:delete', async (course: string, className: string) => {
+  const { book, rows } = extractClassRows(await loadBook(course), className);
+  const dest = trashPath(root(), className, new Date().toISOString());
+  await atomicWrite(path.join(dest, 'gradebook-rows.json'), JSON.stringify({ course, className, rows }, null, 2));
+  if (existsSync(manifestFile(course, className))) await fs.rename(manifestFile(course, className), path.join(dest, 'manifest.csv'));
+  for (const a of await listDirs(path.join(courseDir(course), 'assignments'))) {
+    const folder = path.join(assignmentDir(course, a), className);
+    if (existsSync(folder)) await fs.rename(folder, path.join(dest, a));
+  }
+  await saveBook(course, book);
+});
+handle('manifest:read', readManifest);
+handle('manifest:preview', async (course: string, className: string, csvText: string) => {
+  const { entries, issues } = parseImport(csvText);
+  const { added, removed, renamed } = applyManifestReplace(await loadBook(course), className, (await readManifest(course, className)).entries, entries);
+  return { added, removed, renamed, issues };
+});
+handle('manifest:replace', async (course: string, className: string, csvText: string) => {
+  const { entries } = parseImport(csvText);
+  const { book } = applyManifestReplace(await loadBook(course), className, (await readManifest(course, className)).entries, entries);
+  await atomicWrite(manifestFile(course, className), manifestToCsv(entries));
+  await saveBook(course, book);
+});
+handle('fs:read-text', (file: string) => fs.readFile(file, 'utf8'));
+
+// Grades
+handle('grade:list', async (course: string, assignment: string, className: string) => {
+  const out: Record<string, Segment> = {};
+  for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];
+  return out;
+});
+handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>) => {
+  const book = await loadBook(course); const def = book.defs[assignment];
+  if (!def?.questions.length) throw new Error('Draw the question boxes before grading.');
+  const allowOverride = !!(await submissionFile(course, assignment, className, student_id)); // a PDF makes an N/A (late) student gradable
+  await saveBook(course, upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride }));
+});
+
+// Student submissions
+async function submissionFile(course: string, assignment: string, className: string, student_id: string): Promise<string | null> {
+  const dir = path.join(assignmentDir(course, assignment), className);
+  const file = matchPdfs([{ student_id, name: '' }], await listDir(dir)).matched[0]?.file;
+  return file ? path.join(dir, file) : null;
+}
+handle('submissions:plan', async (course: string, assignment: string, classNames: string[], files: PickedFile[]) => {
+  const classes = []; for (const name of classNames) classes.push({ name, entries: (await readManifest(course, name)).entries });
+  const { matches, skipped } = planSubmissions(files, classes);
+  const book = await loadBook(course); const out = [];
+  for (const m of matches) {
+    const old = await submissionFile(course, assignment, m.className, m.student_id);
+    if (old && path.resolve(old) === path.resolve(m.path)) { skipped.push(`${path.basename(m.path)}: already uploaded`); continue; }
+    out.push({ ...m, replaces: !!old, graded: hasPoints(book.rows.find(r => r.class === m.className && r.student_id === m.student_id)?.segments[assignment]) });
+  }
+  return { matches: out, skipped };
+});
+handle('submissions:import', async (course: string, assignment: string, subs: Submission[]) => {
+  const book = await loadBook(course); let flagged = false;
+  const trash = trashPath(root(), `${assignment}-replaced`, new Date().toISOString());
+  try {
+    for (const s of subs) {
+      assertName(s.student_id); const dir = path.join(assignmentDir(course, assignment), s.className); await assertDir(dir, 'Linked class folder');
+      const old = await submissionFile(course, assignment, s.className, s.student_id);
+      if (old) {
+        await fs.mkdir(path.join(trash, s.className), { recursive: true }); await fs.rename(old, path.join(trash, s.className, path.basename(old)));
+        const seg = book.rows.find(r => r.class === s.className && r.student_id === s.student_id)?.segments[assignment];
+        if (seg && hasPoints(seg)) { seg.stale = true; flagged = true; } // graded from the old PDF
+      }
+      await atomicCopy(s.path, path.join(dir, `${s.student_id}.pdf`));
+    }
+  } finally { if (flagged) await saveBook(course, book); } // keep the flags even if a later copy fails
+});
+
+// PDFs. className '' reads from the assignment folder itself (key.pdf).
+handle('pdf:list', (course: string, assignment: string, className: string) => listDir(path.join(assignmentDir(course, assignment), className)));
+handle('pdf:read', (course: string, assignment: string, className: string, file: string) => fs.readFile(path.join(assignmentDir(course, assignment), className, file)));
+handle('pdf:read-file', (file: string) => fs.readFile(file));
+
+// Trash (no UI yet)
+handle('trash:list', async () => (await listDirs(path.join(root(), '.trash'))).sort());
+handle('trash:restore', async (entry: string) => {
+  const src = path.join(root(), '.trash', entry);
+  await assertDir(src, 'Trash entry');
+  const segFile = path.join(src, 'gradebook-segment.json');
+  if (existsSync(segFile)) {
+    const meta = JSON.parse(await fs.readFile(segFile, 'utf8')); const dest = assignmentDir(meta.course, meta.assignment);
+    if (existsSync(dest)) throw new Error(`Restore collision: assignment already exists: ${meta.assignment}`);
+    const book = await loadBook(meta.course);
+    book.defs[meta.assignment] = (await readKey(path.join(src, 'folder'))) ?? { questions: [], key: { maxPoints: {} } };
+    restoreAssignment(book, meta.segment);
+    await fs.rename(path.join(src, 'folder'), dest); await saveBook(meta.course, book);
+    await fs.rm(src, { recursive: true }); return meta.assignment;
+  }
+  const rowsFile = path.join(src, 'gradebook-rows.json');
+  if (existsSync(rowsFile)) {
+    const meta = JSON.parse(await fs.readFile(rowsFile, 'utf8')); const manifest = manifestFile(meta.course, meta.className);
+    if (existsSync(manifest)) throw new Error(`Restore collision: class already exists: ${meta.className}`);
+    const book = restoreClassRows(await loadBook(meta.course), meta.rows);
+    const folders = (await listDirs(src)).map(a => ({ from: path.join(src, a), to: path.join(assignmentDir(meta.course, a), meta.className), assignment: a }));
+    for (const f of folders) await assertDir(assignmentDir(meta.course, f.assignment), `Cannot restore class: assignment '${f.assignment}'`); // recreating it would add a folder with no gradebook columns
+    for (const f of folders) await fs.rename(f.from, f.to);
+    if (existsSync(path.join(src, 'manifest.csv'))) await fs.rename(path.join(src, 'manifest.csv'), manifest);
+    await saveBook(meta.course, book);
+    await fs.rm(src, { recursive: true }); return meta.className;
+  }
+  if (!existsSync(path.join(src, 'manifests'))) throw new Error(`${entry} can't be restored automatically. Copy its files back by hand from ${src}.`);
+  const name = entry.replace(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-/, '');
+  await assertUniqueDir(root(), name, 'Course');
+  await fs.rename(src, courseDir(name)); return name;
+});
+
+function createWindow() {
+  const w = new BrowserWindow({ width: 1280, height: 860, minWidth: 500, minHeight: 400, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+  mainWin = w;
+  if (process.env.VITE_DEV_SERVER_URL) w.loadURL(process.env.VITE_DEV_SERVER_URL); else w.loadFile(path.join(__dirname, '../../../dist/index.html'));
+  const shot = process.env.GRADEDESK_SCREENSHOT;
+  if (shot) w.webContents.on('did-finish-load', async () => {
+    await new Promise(r => setTimeout(r, 800));
+    await fs.writeFile(shot, (await w.webContents.capturePage()).toPNG());
+    app.quit();
+  });
 }
 app.whenReady().then(async () => {
   const s = await loadSettings();
-  if (s.workspace && await exists(s.workspace)) currentRoot = s.workspace;
+  if (s.workspace && existsSync(s.workspace)) currentRoot = s.workspace;
+  else if (s.workspace) dialog.showErrorBox('Workspace not found', `${s.workspace} is missing, so GradeDesk opened the default workspace. If it is on another drive, connect it and use Open workspace.`);
   await fs.mkdir(currentRoot, { recursive: true });
   createWindow();
 });
+app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

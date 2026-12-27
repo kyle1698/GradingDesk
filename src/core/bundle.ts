@@ -1,15 +1,17 @@
-import { validateTemplate } from './regions';
-import type { KeyDoc, Question, TemplateDoc } from './types';
-export function validateAssignmentBundle(template: unknown, key: unknown): { questions: Question[]; key: KeyDoc } {
-  if (!template || typeof template !== 'object' || !Array.isArray((template as TemplateDoc).questions)) throw new Error('Invalid template.json: expected { questions: [...] }.');
-  const questions = (template as TemplateDoc).questions as Question[];
-  const errs = validateTemplate(questions);
-  if (errs.length) throw new Error(`Invalid template.json: ${errs.join('; ')}`);
-  if (!key || typeof key !== 'object' || !key || typeof (key as KeyDoc).maxPoints !== 'object' || (key as KeyDoc).maxPoints === null || Array.isArray((key as KeyDoc).maxPoints)) throw new Error('Invalid key.json: expected { maxPoints: {...} }.');
-  const ids = new Set(questions.map(q => q.id));
-  for (const [qid, v] of Object.entries((key as KeyDoc).maxPoints)) {
+import { validateQuestions } from './regions';
+import type { AnswerKey, KeyDoc, Question } from './types';
+// Checks the contents of key.json: question boxes plus max points. Throws on anything malformed.
+export function validateAnswerKey(doc: unknown): { questions: Question[]; key: KeyDoc } {
+  const d = doc as AnswerKey | null;
+  if (!d || typeof d !== 'object' || !Array.isArray(d.questions) || !d.maxPoints || typeof d.maxPoints !== 'object' || Array.isArray(d.maxPoints))
+    throw new Error('Invalid key.json: expected { questions: [...], maxPoints: {...} }.');
+  if (d.questions.some(q => !q || typeof q !== 'object' || typeof q.id !== 'string' || !q.region)) throw new Error('Invalid key.json: every question needs an id, page and region.');
+  const errs = validateQuestions(d.questions);
+  if (errs.length) throw new Error(`Invalid key.json: ${errs.join('; ')}`);
+  const ids = new Set(d.questions.map(q => q.id));
+  for (const [qid, v] of Object.entries(d.maxPoints)) {
     if (!ids.has(qid)) throw new Error(`Invalid key.json: max points for unknown question ${qid}.`);
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`Invalid key.json: max points for ${qid} must be a non-negative number.`);
   }
-  return { questions: JSON.parse(JSON.stringify(questions)), key: { maxPoints: { ...(key as KeyDoc).maxPoints } } };
+  return { questions: structuredClone(d.questions), key: { maxPoints: { ...d.maxPoints } } };
 }

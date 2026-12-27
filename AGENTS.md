@@ -1,8 +1,8 @@
-# gradingApp — agent notes
+# GradeDesk — agent notes
 
 ## What it is
 
-Offline Electron + React/TypeScript desktop app for manual grading: course → assignment → class. Template (PDF, one box per question) + key PDF, then student crop vs. key crop side by side, teacher enters points. No auto grading, no network, no telemetry.
+Offline Electron + React/TypeScript desktop app for manual grading: course → assignment → class. One key PDF with a box per question, then student crop vs. key crop side by side, teacher enters points. There is no blank template: the boxes are drawn on the key. No auto grading, no network, no telemetry.
 
 ## Stack
 
@@ -12,23 +12,30 @@ Offline Electron + React/TypeScript desktop app for manual grading: course → a
 
 ## Layout & workspaces
 
-- A **workspace** is a directory containing course folders directly: `<course>/manifests/<class>.csv` · `assignments/<assignment>/{template.pdf, template.json, key.pdf, key.json, <class>/<student_id>.pdf, gradebook/<class>.csv}` · `<course>/gradebook.csv` (compiled, generated). Default workspace is `app.getPath('userData')/courses`; `src/main/main.ts` keeps one mutable `root()` used by every handler.
+- A **workspace** is a directory containing course folders directly: `<course>/manifests/<class>.csv` · `assignments/<assignment>/{key.pdf, key.json, <class>/<student_id>.pdf}` · `<course>/gradebook.csv` (the only place grades live). `key.json` is `{ questions: [{ id, page, region }], maxPoints: { id: number } }`. Default workspace is `app.getPath('userData')/courses`; `src/main/main.ts` keeps one mutable `root()` used by every handler.
+- **`gradebook.csv` columns must match every assignment's `key.json` exactly**, or the whole course refuses to load. A handler that creates, renames, deletes or edits an assignment must update both. Column order comes only from `columnsFor()` in `src/core/courseGradebook.ts`.
+- **`.gda`** bundle: a folder holding just `key.pdf` and `key.json`.
 - **Workspaces** (see plan): `workspace:current/open/new/reset/recent`, recents max 5 in `userData/settings.json`. **Open/New workspace** (native picker; New uses `createDirectory`) switches `root()`; last workspace + recents (max 5, most-recent-first) persist in `userData/settings.json`, outside the workspace. Switching clears selection/grading state and prompts if points are unsaved.
-- **Classes come from `manifests/*.csv`**, not assignment folders — an assignment need not be given to every class. `assignments/<assignment>/<class>/` folders are created lazily by `pdf:copy`/`gradebook:save`. UI: Courses → Assignments → Classes columns on top, full-width workbench below.
-- **Soft delete only**: `course`/`assignment`/`class` deletes move trees via `fs.rename` into `<workspace>/.trash/<timestamp>-<name>/` (class delete moves manifest + all per-assignment folders/gradebooks). Renames validate case-insensitive duplicates and move manifest + all per-assignment targets.
+- **Classes come from `manifests/*.csv`**, not assignment folders — an assignment need not be given to every class. `assignments/<assignment>/<class>/` folders are created by `assignment:link`. UI: Courses → Classes → Assignments columns on top, full-width workbench below.
+- **Soft delete only**: `course`/`assignment`/`class` deletes move trees via `fs.rename` into `<workspace>/.trash/<timestamp>-<name>/` (class delete moves manifest + all per-assignment folders; assignment delete, class delete and unlink also save the removed grades as JSON). `trash:restore` exists but has no UI.
+
+## Direction
+
+The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Support for other apps (Canvas etc.) comes later as per-app translators on both ends, submission import and gradebook export. Don't put app-specific formats in the core.
 
 ## Rules
 
-- `student_id` is always a **string** — never parse as a number (leading zeros). Match by exact filename stem, case-insensitively; flag duplicates/unmatched, never guess.
-- Regions are normalized `0–1` coordinates per page. Fixed input format only: student PDFs must match the template's layout, page size, and order. Page-count mismatch → full-page manual grading, no crops.
-- Points: decimals (dot only), above max allowed, negatives rejected, empty = ungraded. Status `ungraded`/`partial`/`graded`; total/percent only when every question has points.
-- Gradebook writes are atomic (temp file + rename). Re-visiting preserves entered points; editing `template.json`/`key.json` or replacing a PDF flags rows stale.
+- `student_id` is always a **string** — never parse as a number (leading zeros). Match by exact filename stem, case-insensitively; flag duplicates/unmatched, never guess. Submission matching lives in `src/core/submissions.ts`; Canvas-style file names need a translator in front of it.
+- **N/A** means the student wasn't in the class when the assignment was linked. A PDF on disk makes them gradable anyway (late students).
+- Regions are normalized `0–1` coordinates per page. Fixed input format only: student PDFs must match the key's layout, page size, and order. Page-count mismatch → all pages of both shown, no crops. Boxes can go on any key page.
+- Points: decimals (dot only), above max allowed, negatives rejected, empty = ungraded. Total/percent only when every question is graded. A new box has no `maxPoints` entry; until every question has one the key isn't finished, can't be graded or exported, and percent stays blank.
+- Gradebook writes are atomic (temp file + rename) and all file handlers run one at a time through `handle()`; dialogs stay outside that queue. Moving or resizing a box flags graded rows `stale` in the CSV; so does replacing a graded student's PDF (shown as `Recheck`); replacing `key.pdf` does not. Adding/removing a question clears the assignment's grades, only after the teacher confirms (`resetGrades`).
 - Core logic lives in `src/core/` (pure TS, tested in `tests/core.test.ts`); main process in `src/main/`; UI in `src/renderer/`. Keep core free of Electron/DOM imports. No silent errors: validate inputs, assert state, surface failures in the UI.
 
 ## Performance & stability
 
-- **Fast/responsive is a top priority** — no hangs or large load times. Cache parsed PDF docs and rendered page data URLs in refs keyed by `course/assignment/class/file + page`; store template as a data URL, never an `HTMLCanvasElement` in state. Load lazily on selection (`course:list` → `assignment:list` → `class:list` → manifest/template/key); memoize columns; save points only on *Confirm & save*.
-- **Stable**: never capture `window.api` at module load — use a lazy accessor plus one `call()` wrapper that guards the preload and catches all rejections. Validate names/existence/duplicates in main handlers; a bad state must show a clear message, never crash or require a refresh.
+- **Fast/responsive is a top priority** — no hangs or large load times. `PdfCache` (`src/renderer/pdf.ts`) keeps the key and the current student only; rendered pages are ~8 MB each, so `drop()` the rest. PDFs cross IPC as bytes, not base64.
+- **Stable**: call the main process only through `invoke()` in `App.tsx`, and wrap UI actions in `attempt()` (shows errors) or `change()` (also saves/asks about unsaved work first; use it for anything that leaves or replaces the current view). Loads that can overlap take a number and drop outdated results. Validate names/existence/duplicates in main handlers.
 
 ## Verify
 
@@ -37,3 +44,5 @@ npm test        # core tests
 npm run build   # tsc + vite
 npm start       # launch (needs Electron binary; approve install scripts if missing)
 ```
+
+Unit tests cover `src/core` only, so run the app for anything else. Test with 2+ graded assignments: single-assignment tests hid a column-order bug. Screenshot: `node scripts/seed-demo.mjs /tmp/gd` then `GRADEDESK_SCREENSHOT=/tmp/gd.png npx electron . --user-data-dir=/tmp/gd`.

@@ -1,9 +1,10 @@
 import { parseCsv, toCsv } from './csv';
 import { parsePoints } from './gradebook';
+import { questionsWithoutPoints } from './regions';
 import type { KeyDoc, ManifestEntry, Question } from './types';
 
 // Single course gradebook: one row per (class, student_id), one segment per assignment.
-// Segment columns: q_<assignment>_<qid>..., <assignment>_total, <assignment>_percent, <assignment>_stale.
+// Columns, grouped per assignment: q_<assignment>_<qid>..., <assignment>_total, <assignment>_percent, <assignment>_stale.
 // A segment is either present (blank/points) or N/A in every column.
 export interface Segment { present: boolean; points: Record<string, string>; stale: boolean }
 export interface CourseRow { class: string; student_id: string; name: string; orphaned: boolean; segments: Record<string, Segment> }
@@ -14,6 +15,7 @@ export interface ExtractedSegment { assignment: string; position: number; rows: 
 export interface ExtractedRows { rows: { class: string; student_id: string; name: string; orphaned: boolean; segments: Record<string, Segment> }[] }
 
 function assert(cond: unknown, msg: string): asserts cond { if (!cond) throw new Error(msg); }
+export const hasPoints = (seg?: Segment): boolean => !!seg?.present && Object.values(seg.points).some(v => v !== '');
 function findRow(book: CourseBook, className: string, student_id: string): CourseRow | undefined {
   return book.rows.find(r => r.class === className && r.student_id === student_id);
 }
@@ -25,22 +27,15 @@ function segmentTotals(seg: Segment, def: AssignmentDef): { total: string; perce
   const vals = def.questions.map(q => parsePoints(seg.points[q.id] ?? ''));
   if (!def.questions.length || vals.some(v => v === null)) return { total: '', percent: '' };
   const total = String(Math.round((vals as number[]).reduce((a, b) => a + b, 0) * 100) / 100);
-  const max = def.questions.reduce((s, q) => s + (def.key.maxPoints[q.id] ?? 0), 0);
+  if (questionsWithoutPoints(def.questions, def.key.maxPoints).length) return { total, percent: '' }; // the maximum isn't known yet
+  const max = def.questions.reduce((s, q) => s + def.key.maxPoints[q.id], 0);
   return { total, percent: max > 0 ? String(Math.round(Number(total) / max * 100 * 100) / 100) : '' };
 }
-function headerFor(book: CourseBook): string[] {
-  const h = ['class', 'student_id', 'name'];
-  for (const a of book.order) for (const q of book.defs[a].questions) h.push(`q_${a}_${q.id}`);
-  for (const a of book.order) h.push(`${a}_total`, `${a}_percent`, `${a}_stale`);
-  return h;
-}
+// The one place that decides column order; rows below are written in the same order.
+const columnsFor = (a: string, def: AssignmentDef): string[] => [...def.questions.map(q => `q_${a}_${q.id}`), `${a}_total`, `${a}_percent`, `${a}_stale`];
+const headerFor = (order: string[], defs: Defs): string[] => ['class', 'student_id', 'name', ...order.flatMap(a => columnsFor(a, defs[a]))];
 export function emptyBook(): CourseBook { return { order: [], defs: {}, rows: [] }; }
-export function expectedHeader(defs: Defs): string[] {
-  const h = ['class', 'student_id', 'name'];
-  for (const a of Object.keys(defs)) for (const q of defs[a].questions) h.push(`q_${a}_${q.id}`);
-  for (const a of Object.keys(defs)) h.push(`${a}_total`, `${a}_percent`, `${a}_stale`);
-  return h;
-}
+export function expectedHeader(defs: Defs): string[] { return headerFor(Object.keys(defs), defs); }
 
 export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
   const parsed = parseCsv(text);
@@ -55,10 +50,11 @@ export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
   for (const r of parsed.slice(1)) {
     const cls = (r[idx('class')] ?? '').trim(), id = (r[idx('student_id')] ?? '').trim();
     assert(cls && id, 'Course gradebook row with blank class or student_id.');
+    assert(r.length <= header.length, `Gradebook row for ${cls}/${id} has more cells than the header.`);
     assert(!findRow(book, cls, id), `Duplicate gradebook row: ${cls}/${id}`);
     const segments: Record<string, Segment> = {};
     for (const a of book.order) {
-      const cols = [...book.defs[a].questions.map(q => `q_${a}_${q.id}`), `${a}_total`, `${a}_percent`, `${a}_stale`];
+      const cols = columnsFor(a, book.defs[a]);
       const vals = cols.map(c => r[idx(c)] ?? '');
       const na = vals.every(v => v === 'N/A');
       assert(na || vals.every(v => v !== 'N/A'), `Mixed N/A segment for ${cls}/${id} assignment ${a}`);
@@ -75,7 +71,7 @@ export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
 export function serializeCourseGradebook(book: CourseBook, defs: Defs): string {
   assertNoDup(book);
   const b: CourseBook = { order: book.order, defs, rows: book.rows };
-  const rows: (string | number)[][] = [headerFor(b)];
+  const rows: (string | number)[][] = [headerFor(b.order, defs)];
   for (const r of b.rows) {
     const out: (string | number)[] = [r.class, r.student_id, r.name];
     for (const a of b.order) {
@@ -144,6 +140,13 @@ export function recomputeAssignment(book: CourseBook, assignment: string, questi
   assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
   book.defs[assignment] = { questions, key }; return book;
 }
+export function renameAssignment(book: CourseBook, from: string, to: string): CourseBook {
+  const position = book.order.indexOf(from); assert(position >= 0, `Unknown assignment: ${from}`);
+  assert(!book.order.includes(to), `Assignment already exists in gradebook: ${to}`);
+  book.order[position] = to; book.defs[to] = book.defs[from]; delete book.defs[from];
+  for (const r of book.rows) if (r.segments[from]) { r.segments[to] = r.segments[from]; delete r.segments[from]; }
+  return book;
+}
 export function removeAssignment(book: CourseBook, assignment: string): { book: CourseBook; segment: ExtractedSegment } {
   const position = book.order.indexOf(assignment); assert(position >= 0, `Unknown assignment: ${assignment}`);
   const segment: ExtractedSegment = { assignment, position, rows: book.rows.map(r => ({ class: r.class, student_id: r.student_id, present: !!r.segments[assignment]?.present, points: { ...(r.segments[assignment]?.points ?? {}) }, stale: !!r.segments[assignment]?.stale })) };
@@ -153,8 +156,7 @@ export function removeAssignment(book: CourseBook, assignment: string): { book: 
 }
 export function restoreAssignment(book: CourseBook, segment: ExtractedSegment): CourseBook {
   assert(!book.order.includes(segment.assignment), `Restore collision: assignment already exists: ${segment.assignment}`);
-  // defs must be supplied by caller via book? Segment alone lacks questions/key; caller restores defs first via addAssignment-like insertion.
-  // This function inserts segment data if defs already present; otherwise throws.
+  // The segment has no questions/key, so the caller sets book.defs first.
   assert(book.defs[segment.assignment], `Cannot restore segment without assignment definition: ${segment.assignment}`);
   book.order.splice(Math.min(segment.position, book.order.length), 0, segment.assignment);
   for (const sr of segment.rows) { const row = findRow(book, sr.class, sr.student_id); if (row) row.segments[segment.assignment] = { present: sr.present, points: sr.points, stale: sr.stale }; }

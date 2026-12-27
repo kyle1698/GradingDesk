@@ -5,7 +5,7 @@ export function validateRegion(r: Region): string | null {
     return 'Region must have non-zero area and lie within 0–1.';
   return null;
 }
-export function validateTemplate(questions: Question[]): string[] {
+export function validateQuestions(questions: Question[]): string[] {
   const errs: string[] = []; const ids = new Set<string>();
   for (const q of questions) {
     if (!q.id || q.id.trim() !== q.id) errs.push(`Invalid question id: ${JSON.stringify(q.id)}`);
@@ -25,6 +25,9 @@ export function overlappingRegions(questions: Question[]): string[] {
       warns.push(`Regions overlap: ${a.id} and ${b.id} (page ${a.page})`);
   }
   return warns;
+}
+export function questionsWithoutPoints(questions: Question[], maxPoints: Record<string, number>): string[] {
+  return questions.filter(q => maxPoints[q.id] === undefined).map(q => q.id);
 }
 export function missingKeyQuestions(questions: Question[], keyPages: number): string[] {
   return questions.filter(q => q.page > keyPages).map(q => `Key PDF missing page ${q.page} for question ${q.id}`);
