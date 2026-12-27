@@ -7,7 +7,7 @@ import { constants, existsSync, readFileSync, writeFileSync, promises as fs } fr
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, sameKey, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import { ALIGN_VERSION, type PageFit } from '../core/align';
 import { validateMarks, type Stroke } from '../core/marks';
@@ -105,16 +105,12 @@ async function bookText(course: string, book: CourseBook): Promise<string> {
 const saveBook = async (course: string, book: CourseBook) => atomicWrite(gbFile(course), await bookText(course, book));
 const gradedCount = (book: CourseBook, assignment: string, className?: string) => book.rows.filter(r => (className === undefined || r.class === className) && hasPoints(r.segments[assignment])).length;
 
-async function saveKey(course: string, assignment: string, doc: unknown, opts: { resetGrades?: boolean } = {}) {
+async function saveKey(course: string, assignment: string, doc: unknown, opts: { erasePoints?: boolean } = {}) {
   const { questions, key } = validateAnswerKey(doc);
   const book = await loadBook(course);
-  const old = book.defs[assignment]?.questions ?? [];
-  const ids = (qs: Question[]) => JSON.stringify(qs.map(q => q.id).sort());
-  if (ids(old) !== ids(questions)) {
-    if (gradedCount(book, assignment) && !opts.resetGrades) throw new Error('adding/removing questions will reset all grades for this assignment');
-    resetAssignmentGrades(book, assignment);
-  } else if (book.defs[assignment] && !sameKey(book.defs[assignment], { questions, key })) flagGraded(book, assignment);
-  recomputeAssignment(book, assignment, questions, key);
+  const lost = pointsLost(book, assignment, questions);
+  if (lost.ids.length && !opts.erasePoints) throw new Error(`Removing ${lost.ids.join(', ')} erases the points on it for ${lost.students} student(s). Points on other questions stay.`);
+  applyKey(book, assignment, questions, key);
   const csv = await bookText(course, book); // can throw, so do it before writing anything
   const doc2: AnswerKey = { questions, maxPoints: key.maxPoints };
   await atomicWrite(path.join(assignmentDir(course, assignment), 'key.json'), JSON.stringify(doc2, null, 2));
@@ -219,7 +215,7 @@ handle('assignment:create', async (course: string, name: string) => {
 handle('assignment:read', async (course: string, assignment: string) => {
   const base = assignmentDir(course, assignment); await assertDir(base, 'Assignment');
   const book = await loadBook(course); const def = book.defs[assignment];
-  return { questions: def.questions, key: def.key, hasKeyPdf: existsSync(path.join(base, 'key.pdf')), gradedCount: gradedCount(book, assignment) };
+  return { questions: def.questions, key: def.key, hasKeyPdf: existsSync(path.join(base, 'key.pdf')) };
 });
 handle('assignment:rename', async (course: string, assignment: string, newName: string) => {
   assertName(newName); await assertUniqueDir(path.join(courseDir(course), 'assignments'), newName, 'Assignment');
@@ -235,7 +231,7 @@ handle('assignment:delete', async (course: string, assignment: string) => {
   await saveBook(course, book);
 });
 handle('assignment:linked', async (course: string, assignment: string) => {
-  // gradedCount: students with any points, i.e. what would be lost. done/total: students fully graded, out of those given the assignment.
+  // gradedCount: students with any points, i.e. what unlinking would lose. done/total: students fully graded, out of those given the assignment.
   const book = await loadBook(course); const questions = book.defs[assignment]?.questions ?? []; const out = [];
   for (const name of (await listDirs(assignmentDir(course, assignment))).sort()) {
     if (!existsSync(manifestFile(course, name))) continue;
@@ -267,7 +263,7 @@ handle('assignment:unlink', async (course: string, assignment: string, className
 });
 
 // Key: key.pdf plus key.json (question boxes and max points)
-handle('key:save', (course: string, assignment: string, doc: AnswerKey, opts?: { resetGrades?: boolean }) => saveKey(course, assignment, doc, opts));
+handle('key:save', (course: string, assignment: string, doc: AnswerKey, opts?: { erasePoints?: boolean }) => saveKey(course, assignment, doc, opts));
 async function replaceKeyPdf(src: string, course: string, assignment: string) {
   const dest = path.join(assignmentDir(course, assignment), 'key.pdf'), old = await ifMissing<Buffer | null>(fs.readFile(dest), null);
   if (old?.equals(await fs.readFile(src))) return;
@@ -291,7 +287,7 @@ ipcMain.handle('key:export', async (_e, course: string, assignment: string) => {
   for (const f of files) await atomicCopy(path.join(base, f), path.join(dest, f));
   return dest;
 });
-handle('key:import', async (course: string, assignment: string, dir: string, opts?: { resetGrades?: boolean }) => {
+handle('key:import', async (course: string, assignment: string, dir: string, opts?: { erasePoints?: boolean }) => {
   const def = await readKey(dir);
   if (!def || !existsSync(path.join(dir, 'key.pdf'))) throw new Error(`No key found in ${dir}. Pick a folder that contains key.pdf and key.json.`);
   await saveKey(course, assignment, { questions: def.questions, maxPoints: def.key.maxPoints }, opts);

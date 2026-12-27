@@ -143,17 +143,32 @@ export function applyManifestReplace(book: CourseBook, className: string, oldEnt
   assertNoDup(book);
   return { book, added, removed, renamed };
 }
-// Any change to the key flags everyone already graded, so their points get another look.
+// A different key PDF could change any answer, so everyone graded needs a recheck.
 export function flagGraded(book: CourseBook, assignment: string): boolean {
   assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
   const graded = book.rows.filter(r => hasPoints(r.segments[assignment])); for (const r of graded) r.segments[assignment].stale = true;
   return graded.length > 0;
 }
-export const sameKey = (a: AssignmentDef, b: AssignmentDef): boolean => JSON.stringify(a.questions) === JSON.stringify(b.questions) && b.questions.every(q => a.key.maxPoints[q.id] === b.key.maxPoints[q.id]);
-export function resetAssignmentGrades(book: CourseBook, assignment: string): CourseBook {
-  assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
-  for (const r of book.rows) { const s = r.segments[assignment]; if (s) { s.points = {}; s.stale = false; } }
-  return book;
+// What would be erased by switching to these questions: only points on questions that are gone.
+export function pointsLost(book: CourseBook, assignment: string, questions: Question[]): { ids: string[]; students: number } {
+  const def = book.defs[assignment]; assert(def, `Unknown assignment: ${assignment}`);
+  const kept = new Set(questions.map(q => q.id)), given = (r: CourseRow, id: string) => (r.segments[assignment]?.points[id] ?? '') !== '';
+  const ids = def.questions.map(q => q.id).filter(id => !kept.has(id) && book.rows.some(r => given(r, id)));
+  return { ids, students: book.rows.filter(r => ids.some(id => given(r, id))).length };
+}
+// Switches to a new version of the key. Points stay on every question that still exists, and a student is flagged
+// for a recheck only if a question they have points on changed (box or max points). New questions start ungraded.
+export function applyKey(book: CourseBook, assignment: string, questions: Question[], key: KeyDoc): CourseBook {
+  const def = book.defs[assignment]; assert(def, `Unknown assignment: ${assignment}`);
+  const old = new Map(def.questions.map(q => [q.id, q])), kept = new Set(questions.map(q => q.id));
+  const changed = questions.filter(q => old.has(q.id) && (JSON.stringify(old.get(q.id)) !== JSON.stringify(q) || def.key.maxPoints[q.id] !== key.maxPoints[q.id]));
+  for (const r of book.rows) {
+    const seg = r.segments[assignment]; if (!seg?.present) continue;
+    if (changed.some(q => (seg.points[q.id] ?? '') !== '')) seg.stale = true;
+    for (const id of Object.keys(seg.points)) if (!kept.has(id)) delete seg.points[id];
+    if (!hasPoints(seg)) seg.stale = false; // nothing left to recheck
+  }
+  return recomputeAssignment(book, assignment, questions, key);
 }
 export function recomputeAssignment(book: CourseBook, assignment: string, questions: Question[], key: KeyDoc): CourseBook {
   assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);

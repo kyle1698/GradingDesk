@@ -46,7 +46,7 @@ describe('workspace', () => {
   it('recents dedupe, cap 5, prune missing', () => { expect(updateRecents(['a','b'], 'A')).toEqual(['A','b']); expect(updateRecents(['1','2','3','4','5'], '6')).toHaveLength(5); expect(pruneRecents(['a','b'], p => p === 'a')).toEqual(['a']); });
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, flagGraded, sameKey, type Defs } from '../src/core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, flagGraded, type Defs } from '../src/core/courseGradebook';
 const defs: Defs = { hw1: { questions: qs, key } };
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
@@ -75,10 +75,9 @@ describe('courseGradebook', () => {
     recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 0, q2: 0 } }); expect(row()).toEqual(['22', '']);
     recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 10 } }); expect(row()).toEqual(['22', '']); // not 220%
   });
-  it('question reset and key recompute', () => {
+  it('key recompute', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
     upsertGrade(b, 'A', '1', 'hw1', { q1: '5', q2: '5' }, qs, key);
-    resetAssignmentGrades(b, 'hw1'); expect(b.rows[0].segments.hw1.points).toEqual({});
     upsertGrade(b, 'A', '1', 'hw1', { q1: '5', q2: '5' }, qs, key);
     recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 5, q2: 5 } });
     expect(serializeCourseGradebook(b, b.defs, all)).toContain('"100"');
@@ -126,12 +125,29 @@ describe('courseGradebook', () => {
     const at = (id: string) => ({ id, page: 1, region: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } });
     expect(validateAnswerKey({ questions: ['q10', 'q2', 'q1'].map(at), maxPoints: {} }).questions.map(q => q.id)).toEqual(['q1', 'q2', 'q10']);
   });
-  it('any key change counts as different and flags only graded students', () => {
-    const def = { questions: qs, key }; expect(sameKey(def, { questions: qs, key: { maxPoints: Object.fromEntries(Object.entries(key.maxPoints).reverse()) } })).toBe(true); // order doesn't matter
-    expect(sameKey(def, { questions: qs, key: { maxPoints: { ...key.maxPoints, q1: 99 } } })).toBe(false); expect(sameKey(def, { questions: qs, key: { maxPoints: { q1: 10 } } })).toBe(false);
-    expect(sameKey(def, { questions: qs.map(q => ({ ...q, region: { ...q.region, x: 0.01 } })), key })).toBe(false);
-    const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2'].map(student_id => ({ student_id, name: 'x' }))); expect(flagGraded(b, 'hw1')).toBe(false);
-    upsertGrade(b, 'A', '1', 'hw1', { q1: '1' }, qs, key); expect(flagGraded(b, 'hw1')).toBe(true); expect(b.rows.map(r => r.segments.hw1.stale)).toEqual([true, false]);
+  describe('changing the key after grading', () => {
+    const q3 = { id: 'q3', page: 2, region: qs[0].region }, max3 = { maxPoints: { q1: 10, q2: 10, q3: 5 } };
+    const graded = () => { // 1: both questions, 2: only q2, 3: nothing
+      const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2', '3'].map(student_id => ({ student_id, name: 'x' })));
+      upsertGrade(b, 'A', '1', 'hw1', { q1: '4', q2: '5' }, qs, key); return upsertGrade(b, 'A', '2', 'hw1', { q2: '6' }, qs, key);
+    };
+    const seen = (b: ReturnType<typeof graded>) => b.rows.map(r => [r.segments.hw1.points.q1 ?? '', r.segments.hw1.points.q2 ?? '', r.segments.hw1.stale].join());
+    it('adding a question keeps every point and needs no recheck, also once it gets max points', () => {
+      const b = graded(); expect(pointsLost(b, 'hw1', [...qs, q3])).toEqual({ ids: [], students: 0 });
+      applyKey(b, 'hw1', [...qs, q3], key); applyKey(b, 'hw1', [...qs, q3], max3);
+      expect(seen(b)).toEqual(['4,5,false', ',6,false', ',,false']); expect(gradedQuestions(b.rows[0].segments.hw1, [...qs, q3])).toBe(2);
+      expect(parseCourseGradebook(serializeCourseGradebook(b, b.defs, all), b.defs).rows[0].segments.hw1.points).toEqual({ q1: '4', q2: '5', q3: '' });
+    });
+    it('removing a question erases only its points', () => {
+      const b = graded(); expect(pointsLost(b, 'hw1', [qs[0]])).toEqual({ ids: ['q2'], students: 2 }); applyKey(b, 'hw1', [qs[0]], { maxPoints: { q1: 10 } });
+      expect(b.rows.map(r => r.segments.hw1.points)).toEqual([{ q1: '4' }, {}, {}]); expect(b.rows.some(r => r.segments.hw1.stale)).toBe(false);
+    });
+    it('changing a box or max points flags only students with points on it', () => {
+      const moved = graded(); applyKey(moved, 'hw1', [{ ...qs[0], region: { ...qs[0].region, x: 0.01 } }, qs[1]], key); expect(seen(moved)).toEqual(['4,5,true', ',6,false', ',,false']);
+      const max = graded(); applyKey(max, 'hw1', qs, { maxPoints: { q1: 10, q2: 7 } }); expect(seen(max)).toEqual(['4,5,true', ',6,true', ',,false']);
+      const same = graded(); applyKey(same, 'hw1', qs, { maxPoints: { q2: 10, q1: 10 } }); expect(seen(same)).toEqual(['4,5,false', ',6,false', ',,false']);
+      const pdf = graded(); flagGraded(pdf, 'hw1'); expect(seen(pdf)).toEqual(['4,5,true', ',6,true', ',,false']);
+    });
   });
   it('max follows the key and is blank until every question has points', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, { maxPoints: { q1: 10 } }); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'Ann' }]);

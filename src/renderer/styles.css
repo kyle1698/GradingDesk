@@ -55,3 +55,4 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}bu
 .workbench .grading{min-height:100%}
 .assignment-bar{flex:none;background:var(--panel);border-bottom:1px solid var(--border);padding:10px 12px;display:flex;flex-wrap:wrap;gap:10px 20px}.assignment-bar h3,.assignment-bar h4{margin:0}
 .bar-group{display:grid;gap:8px;align-content:start;padding-left:20px;border-left:1px solid var(--border)}.bar-row{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;min-height:20px}
+.ok{color:var(--done);font-weight:600}
