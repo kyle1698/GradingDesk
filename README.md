@@ -14,8 +14,8 @@ The first `npm start` downloads Electron, so it needs the internet once.
 
 ## Use
 
-1. **Course and class.** Create a course, create a class, select the class and use *Import CSV* under Students (columns `student_id,name`).
-2. **Assignment.** Create an assignment, select it, and link classes with the green `+`.
+1. **Course and class.** Create a course and choose how its final grades work: total points, or weighted sections like Homework 40% and Tests 60% (change it later from the course's ⋯ menu). Create a class, select the class and use *Import CSV* under Students (columns `student_id,name`).
+2. **Assignment.** Create an assignment, pick its section if the course has several, select it, and link classes with the green `+`.
 3. **Key.** *Upload key PDF*, drag a box around each question, give each one points (Enter jumps to the next), then *Save key*. *Edit key* reopens it: *Redraw* changes a question's box and keeps its grades, *Add question* draws more. Only deleting a question erases points, and only that question's.
 4. **Student work.** Name each PDF with the student ID (`001.pdf`), click *Upload student submissions*, and pick the files or their folder. Each file goes to that student's class, so there's no need to select one. If some students already have a PDF, you can add just the new ones or replace them.
 5. **Grade.** *Grade remaining* goes through questions without points yet, *Recheck* through ones that changed after grading, and *Grade all* through every question of every student, keeping points until you change them. They start with the selected class, then do the others. Type points, press Enter. Clicking one student grades just them. Pinch to zoom, or pick *Move* to drag the page.

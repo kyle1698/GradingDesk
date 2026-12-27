@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PdfCache, loadPdf, onStraight, straightMaps } from './pdf';
 import { Aligner, type Fits } from './aligner';
+import { GradeFormatDialog, SectionDialog } from './GradeFormatDialog';
 import { Viewer, type Tool, type View } from './Viewer';
 import type { Stroke } from '../core/marks';
+import type { GradeFormat } from '../core/gradeFormat';
 import { locate, placer } from '../core/align';
 import { useLayout } from './layout';
 import { Column } from './Column';
@@ -67,6 +69,8 @@ export default function App() {
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
   // What dragging on the key does: 'add' draws new questions until turned off, { id } replaces that question's box once.
   const [drawMode, setDrawMode] = useState<'add' | { id: string } | null>(null);
+  const [format, setFormat] = useState<GradeFormat | null>(null);
+  const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradeFormat | null; assignments: string[] } | null>(null); const [sectionFor, setSectionFor] = useState(''); // open dialogs
   const [tool, setTool] = useState<Tool>('pen'); const [markedCount, setMarkedCount] = useState(0);
   const [aligning, setAligning] = useState(''); const [aligner] = useState(() => new Aligner(invoke, setAligning)); const [opening, setOpening] = useState('');
   // Each load takes a number; a slower, older load sees a newer number and drops its result.
@@ -100,7 +104,7 @@ export default function App() {
   const closeGrading = () => { gradingLoad.current++; setOpening(''); setGrading(null); pdfs.drop([keyPath]); };
   const loadCourse = async (c: string) => {
     setClasses(c ? await invoke('class:list', c) : []); setAssignments(c ? await invoke('assignment:list', c) : []);
-    setShared(c ? await invoke('course:shared-ids', c) : []);
+    setShared(c ? await invoke('course:shared-ids', c) : []); setFormat(c ? await invoke('course:format', c) : null);
     if (c) await invoke('gradebook:refresh', c);
   };
   const loadCounts = async (c: string, a: string) => {
@@ -438,6 +442,15 @@ export default function App() {
   };
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
   const toLink = [...bulk].filter(c => !linkedNames.has(c)); const toUnlink = [...bulk].filter(c => linkedNames.has(c));
+  const saveFormat = async (name: string, f: GradeFormat) => {
+    try { await invoke(formatFor!.isNew ? 'course:create' : 'course:set-format', name, f); } catch (e) { return errorText(e); }
+    if (formatFor!.isNew) void attempt(async () => setCourses(await invoke('course:list'))); else if (name === course) setFormat(f);
+    setFormatFor(null); return null;
+  };
+  const createInSection = async (section: string) => {
+    try { await invoke('assignment:create', course, sectionFor, section); } catch (e) { return errorText(e); }
+    setSectionFor(''); void attempt(() => loadCourse(course)); return null;
+  };
   const totalMax = questions.reduce((s, x) => s + (key.maxPoints[x.id] ?? 0), 0);
   const q = grading ? questions[grading.qIndex] : undefined;
   return <div className="app">
@@ -452,7 +465,8 @@ export default function App() {
     <div className="navigator" ref={navRef} style={{ height: layout.navHeight }}>
       <Column title="Courses" createLabel="course" items={courses} selected={course} width={layout.colWidths[0]} colRef={colRef(0)}
         onSelect={c => change(() => showCourse(c))}
-        onCreate={n => attempt(async () => { await invoke('course:create', n); setCourses(await invoke('course:list')); })}
+        onCreate={n => setFormatFor({ course: n, isNew: true, format: null, assignments: [] })}
+        menuItem={{ label: 'Grade format', onClick: n => attempt(async () => setFormatFor({ course: n, isNew: false, format: await invoke('course:format', n), assignments: await invoke('assignment:list', n) })) }}
         onDelete={n => { if (confirm(`Move course ${n} to the trash?`)) void change(async () => { await invoke('course:delete', n); if (n === course) await showCourse(''); setCourses(await invoke('course:list')); }); }}
         onRename={(from, to) => change(async () => { await invoke('course:rename', from, to); if (from === course) await showCourse(to); setCourses(await invoke('course:list')); })} />
       <div className="col-handle" onMouseDown={dragColumn(0)} />
@@ -467,7 +481,7 @@ export default function App() {
       <div className="col-handle" onMouseDown={dragColumn(1)} />
       <Column title="Assignments" createLabel="assignment" items={assignments} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course}
         onSelect={a => change(() => showAssignment(a))}
-        onCreate={n => attempt(async () => { await invoke('assignment:create', course, n); await loadCourse(course); })}
+        onCreate={n => format && format.sections.length > 1 ? setSectionFor(n) : attempt(async () => { await invoke('assignment:create', course, n); await loadCourse(course); })}
         onDelete={n => { if (confirm(`Move assignment ${n} and its grades to the trash?`)) void change(async () => { await invoke('assignment:delete', course, n); await loadCourse(course); if (n === assignment) await showAssignment(''); }); }}
         onRename={(from, to) => change(async () => { await invoke('assignment:rename', course, from, to); await loadCourse(course); if (from === assignment) await showAssignment(to); })} />
       <div className="col-handle" onMouseDown={dragColumn(2)} />
@@ -476,6 +490,8 @@ export default function App() {
         empty={className ? 'No students yet. Use Import CSV.' : 'Select a class.'} onSelect={clickStudent}
         extra={<button disabled={!className} onClick={importCsv}>Import CSV</button>} />
     </div>
+    {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
+    {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
     <div className="nav-divider" onMouseDown={dragHeight} />
     {assignment && <div className="assignment-bar">
       <h3>{assignment}</h3>

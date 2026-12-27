@@ -14,6 +14,7 @@ import { validateMarks, type Stroke } from '../core/marks';
 import { buildMarkedPdf } from './markedPdf';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
 import { validateAnswerKey } from '../core/answerKey';
+import { validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
 import { questionsWithoutPoints } from '../core/regions';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
@@ -75,6 +76,13 @@ async function readKey(dir: string): Promise<{ questions: Question[]; key: KeyDo
   if (text === null) return null;
   try { return validateAnswerKey(JSON.parse(text)); } catch (e: any) { throw new Error(`Cannot read ${file}: ${e?.message ?? e}`); }
 }
+const formatFile = (course: string) => path.join(courseDir(course), 'grade_format.json');
+// Null for a course made before formats existed, until the teacher sets one.
+async function readFormat(course: string): Promise<GradeFormat | null> {
+  const text = await ifMissing<string | null>(fs.readFile(formatFile(course), 'utf8'), null); if (text === null) return null;
+  try { return validateGradeFormat(JSON.parse(text)); } catch (e: any) { throw new Error(`Cannot read ${formatFile(course)}: ${e?.message ?? e}`); }
+}
+const saveFormat = (course: string, format: GradeFormat) => atomicWrite(formatFile(course), JSON.stringify(validateGradeFormat(format), null, 2));
 async function loadDefs(course: string): Promise<Defs> {
   const defs: Defs = {};
   for (const a of await listDirs(path.join(courseDir(course), 'assignments'))) defs[a] = (await readKey(assignmentDir(course, a))) ?? { questions: [], key: { maxPoints: {} } };
@@ -189,10 +197,17 @@ handle('workspace:reset', async () => { await fs.mkdir(defaultRoot(), { recursiv
 
 // Courses
 handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.')).sort());
-handle('course:create', async (name: string) => {
-  assertName(name); await assertUniqueDir(root(), name, 'Course');
+handle('course:create', async (name: string, format: GradeFormat) => {
+  assertName(name); await assertUniqueDir(root(), name, 'Course'); validateGradeFormat(format); // before making any folders
   await fs.mkdir(path.join(courseDir(name), 'manifests'), { recursive: true }); await fs.mkdir(path.join(courseDir(name), 'assignments'), { recursive: true });
-  await saveBook(name, emptyBook());
+  await saveFormat(name, format); await saveBook(name, emptyBook());
+});
+handle('course:format', readFormat);
+handle('course:set-format', async (course: string, format: GradeFormat) => {
+  await assertDir(courseDir(course), 'Course');
+  const onDisk = await listDirs(path.join(courseDir(course), 'assignments')), missing = onDisk.filter(a => !format.assignments[a]);
+  if (missing.length) throw new Error(`Pick a section for ${missing.join(', ')}.`);
+  await saveFormat(course, format);
 });
 handle('course:rename', async (course: string, newName: string) => {
   assertName(newName); await assertUniqueDir(root(), newName, 'Course');
@@ -205,12 +220,14 @@ handle('course:delete', async (course: string) => {
 
 // Assignments
 handle('assignment:list', async (course: string) => (await listDirs(path.join(courseDir(course), 'assignments'))).sort());
-handle('assignment:create', async (course: string, name: string) => {
+handle('assignment:create', async (course: string, name: string, section?: string) => {
   assertName(name); await assertDir(courseDir(course), 'Course');
   await assertUniqueDir(path.join(courseDir(course), 'assignments'), name, 'Assignment');
   const book = await loadBook(course); // before mkdir: a folder without gradebook columns breaks every later load
+  const format = await readFormat(course), newFormat = format && withAssignment(format, name, section);
   await fs.mkdir(assignmentDir(course, name), { recursive: true });
   addAssignment(book, name, [], { maxPoints: {} }); await saveBook(course, book);
+  if (newFormat) await saveFormat(course, newFormat);
 });
 handle('assignment:read', async (course: string, assignment: string) => {
   const base = assignmentDir(course, assignment); await assertDir(base, 'Assignment');
@@ -219,16 +236,19 @@ handle('assignment:read', async (course: string, assignment: string) => {
 });
 handle('assignment:rename', async (course: string, assignment: string, newName: string) => {
   assertName(newName); await assertUniqueDir(path.join(courseDir(course), 'assignments'), newName, 'Assignment');
-  const book = renameAssignment(await loadBook(course), assignment, newName);
+  const book = renameAssignment(await loadBook(course), assignment, newName), format = await readFormat(course), section = format?.assignments[assignment]?.section;
   await fs.rename(assignmentDir(course, assignment), assignmentDir(course, newName));
-  try { await saveBook(course, book); } catch (e) { await fs.rename(assignmentDir(course, newName), assignmentDir(course, assignment)); throw e; }
+  try {
+    if (format && section) await saveFormat(course, withAssignment(withoutAssignment(format, assignment), newName, section));
+    await saveBook(course, book);
+  } catch (e) { await fs.rename(assignmentDir(course, newName), assignmentDir(course, assignment)); if (format) await saveFormat(course, format); throw e; }
 });
 handle('assignment:delete', async (course: string, assignment: string) => {
-  const { book, segment } = removeAssignment(await loadBook(course), assignment);
+  const { book, segment } = removeAssignment(await loadBook(course), assignment), format = await readFormat(course);
   const dest = trashPath(root(), assignment, new Date().toISOString());
-  await atomicWrite(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment }, null, 2));
+  await atomicWrite(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment, section: format?.assignments[assignment]?.section }, null, 2));
   await fs.rename(assignmentDir(course, assignment), path.join(dest, 'folder'));
-  await saveBook(course, book);
+  await saveBook(course, book); if (format) await saveFormat(course, withoutAssignment(format, assignment));
 });
 handle('assignment:linked', async (course: string, assignment: string) => {
   // gradedCount: students with any points, i.e. what unlinking would lose. done/total: students fully graded, out of those given the assignment.
@@ -484,6 +504,8 @@ handle('trash:restore', async (entry: string) => {
     book.defs[meta.assignment] = (await readKey(path.join(src, 'folder'))) ?? { questions: [], key: { maxPoints: {} } };
     restoreAssignment(book, meta.segment);
     await fs.rename(path.join(src, 'folder'), dest); await saveBook(meta.course, book);
+    const format = await readFormat(meta.course); // if its section is gone, the course asks for one
+    if (format && (format.sections.length === 1 || format.sections.some(s => s.name === meta.section))) await saveFormat(meta.course, withAssignment(format, meta.assignment, meta.section));
     await fs.rm(src, { recursive: true }); return meta.assignment;
   }
   const rowsFile = path.join(src, 'gradebook-rows.json');

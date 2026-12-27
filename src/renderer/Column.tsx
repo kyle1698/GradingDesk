@@ -5,9 +5,9 @@ type Props = {
   title: string; items: string[]; selected: string; width: number; colRef: Ref<HTMLDivElement>; onSelect: (name: string, e: React.MouseEvent) => void;
   createLabel?: string; onCreate?: (name: string) => void; onDelete?: (name: string) => void; onRename?: (from: string, to: string) => void;
   label?: (name: string) => string; badge?: (name: string) => ReactNode; empty?: string;
-  disabled?: boolean; greyed?: Set<string>; bulk?: Set<string>; rowAction?: (name: string) => RowAction; extra?: ReactNode;
+  disabled?: boolean; greyed?: Set<string>; bulk?: Set<string>; rowAction?: (name: string) => RowAction; menuItem?: { label: string; onClick: (name: string) => void }; extra?: ReactNode;
 };
-export function Column({ title, items, selected, width, colRef, onSelect, createLabel, onCreate, onDelete, onRename, label, badge, empty, disabled, greyed, bulk, rowAction, extra }: Props) {
+export function Column({ title, items, selected, width, colRef, onSelect, createLabel, onCreate, onDelete, onRename, label, badge, empty, disabled, greyed, bulk, rowAction, menuItem, extra }: Props) {
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState<string | null>(null); const [editDraft, setEditDraft] = useState('');
   const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null);
@@ -29,7 +29,7 @@ export function Column({ title, items, selected, width, colRef, onSelect, create
         {(onRename || onDelete) && <button className="icon-btn" aria-label={`${title} actions for ${n}`} onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setMenu(m => m?.name === n ? null : { name: n, x: r.left, y: r.bottom + 2 }); }}>⋯</button>}
       </li>;
     })}</ul>
-    {menu && <><div className="click-away" onClick={() => setMenu(null)} /><div className="menu" style={{ left: menu.x, top: menu.y }}>{onRename && <button onClick={() => startRename(menu.name)}>Rename</button>}{onDelete && <button onClick={() => { setMenu(null); onDelete(menu.name); }}>Delete</button>}</div></>}
+    {menu && <><div className="click-away" onClick={() => setMenu(null)} /><div className="menu" style={{ left: menu.x, top: menu.y }}>{onRename && <button onClick={() => startRename(menu.name)}>Rename</button>}{menuItem && <button onClick={() => { setMenu(null); menuItem.onClick(menu.name); }}>{menuItem.label}</button>}{onDelete && <button onClick={() => { setMenu(null); onDelete(menu.name); }}>Delete</button>}</div></>}
     <footer className="col-footer">{onCreate && <><input placeholder={createLabel} value={draft} disabled={disabled} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') create(); }} /><button disabled={disabled} onClick={create}>+ New</button></>}{extra}</footer>
   </div>;
 }

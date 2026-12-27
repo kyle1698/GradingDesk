@@ -56,3 +56,6 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}bu
 .assignment-bar{flex:none;background:var(--panel);border-bottom:1px solid var(--border);padding:10px 12px;display:flex;flex-wrap:wrap;gap:10px 20px}.assignment-bar h3,.assignment-bar h4{margin:0}
 .bar-group{display:grid;gap:8px;align-content:start;padding-left:20px;border-left:1px solid var(--border)}.bar-row{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;min-height:20px}
 .ok{color:var(--done);font-weight:600}
+.modal{width:min(560px,92vw);max-height:88vh;overflow-y:auto;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:18px}.modal::backdrop{background:rgba(0,0,0,.45)}
+.modal h3{margin:0 0 12px}.modal .choice{display:flex;gap:8px;align-items:flex-start;margin:0 0 10px}.modal table{border-collapse:collapse;margin:8px 0}.modal th,.modal td{text-align:left;padding:4px 10px 4px 0}.modal .weight{width:60px}.modal .hint{color:var(--muted)}
+.modal footer{display:flex;gap:8px;align-items:center;margin-top:14px}.modal footer .notice{flex:1}select{font:inherit;color:var(--text);background:var(--input-bg);border:1px solid var(--border);border-radius:5px;padding:3px 6px}
