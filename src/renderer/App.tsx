@@ -1,7 +1,10 @@
 // Top-level state: what is selected, the key being edited, and the student being graded.
 // Assumes the main process owns all files; this side only calls it through invoke().
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PdfCache, loadPdf } from './pdf';
+import { PdfCache, loadPdf, onStraight } from './pdf';
+import { Aligner, type Fits } from './aligner';
+import { Viewer, type View } from './Viewer';
+import { locate, placer } from '../core/align';
 import { useLayout } from './layout';
 import { Column } from './Column';
 import { KeyPage } from './KeyPage';
@@ -14,8 +17,8 @@ import type { AnswerKey, KeyDoc, ManifestEntry, Question, Region } from '../core
 import './styles.css';
 
 type Student = ManifestEntry & { file?: string; segment?: Segment };
-type Images = { studentImgs: string[]; keyImgs: string[] };
-type Grading = Images & { student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; fromQueue: boolean };
+type Views = { studentViews: View[]; keyViews: View[]; notice: string };
+type Grading = Views & { fits: Fits; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; fromQueue: boolean };
 type KeySave = { course: string; assignment: string; doc: AnswerKey };
 type Workspace = { path: string; default: string; recents: string[] };
 
@@ -26,6 +29,8 @@ async function invoke(channel: string, ...args: unknown[]): Promise<any> {
 }
 const errorText = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
 const needsReset = (e: unknown) => errorText(e).includes('will reset all grades');
+const WHOLE: Region = { x: 0, y: 0, width: 1, height: 1 };
+const grow = (r: Region, m: number): Region => ({ x: r.x - m, y: r.y - m, width: r.width + 2 * m, height: r.height + 2 * m });
 const isEmpty = (v?: string) => (v ?? '').trim() === '';
 
 async function classWork(c: string, a: string, cl: string): Promise<{ students: Student[]; problems: string[] }> {
@@ -53,6 +58,7 @@ export default function App() {
   const [issues, setIssues] = useState<string[]>([]);
   const { layout, navRef, colRef, reset: resetLayout, dragHeight, dragColumn } = useLayout();
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
+  const [aligning, setAligning] = useState(''); const [aligner] = useState(() => new Aligner(invoke, setAligning)); const [opening, setOpening] = useState('');
   // Each load takes a number; a slower, older load sees a newer number and drops its result.
   const assignmentLoad = useRef(0); const classLoad = useRef(0); const gradingLoad = useRef(0);
 
@@ -78,7 +84,7 @@ export default function App() {
   };
 
   // Loading
-  const closeGrading = () => { gradingLoad.current++; setGrading(null); pdfs.drop([keyPath]); };
+  const closeGrading = () => { gradingLoad.current++; setOpening(''); setGrading(null); pdfs.drop([keyPath]); };
   const loadCourse = async (c: string) => {
     setClasses(c ? await invoke('class:list', c) : []); setAssignments(c ? await invoke('assignment:list', c) : []);
   };
@@ -89,7 +95,7 @@ export default function App() {
   // A finished key (boxes that all have points) opens collapsed, unless the caller is in the middle of editing it.
   const loadAssignment = async (c: string, a: string, editing = false) => {
     const id = ++assignmentLoad.current;
-    closeGrading(); pdfs.drop(); setHeld(null); setSaveState(''); setGradeStatus('');
+    closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); setSaveState(''); setGradeStatus('');
     setQuestions([]); setKey({ maxPoints: {} }); setHasKeyPdf(false); setKeyImgs([]); setKeyPages(0); setGradedCount(0); setLinked([]);
     if (!c || !a) return;
     const { r, show } = await loadCounts(c, a);
@@ -238,7 +244,7 @@ export default function App() {
       note(problems);
       const replaced = good.filter(m => m.replaces); const regrade = replaced.filter(m => m.graded).length;
       if (replaced.length && !confirm(`${replaced.length} student(s) already have a PDF: ${replaced.map(m => m.student_id).join(', ')}. Replace them? The old PDFs move to the trash.${regrade ? ` ${regrade} already graded: their points stay, marked Recheck.` : ''}`)) { status = 'Upload cancelled.'; return; }
-      if (good.length) await invoke('submissions:import', course, assignment, good);
+      if (good.length) { await invoke('submissions:import', course, assignment, good); aligner.clear(); }
       status = `Added ${good.length} of ${files.length} file(s).${good.length ? '' : ' Name each file with the student ID, like 001.pdf.'}`;
       await refreshLinks();
     } finally { setUploading(false); setGradeStatus(status); }
@@ -246,36 +252,47 @@ export default function App() {
 
   // Grading
   const keyPath = [course, assignment, '', 'key.pdf'];
-  const imagesFor = async (studentPath: string[], q: Question, full: boolean): Promise<Images> => {
-    if (full) return { studentImgs: await pdfs.allPages(studentPath), keyImgs: await pdfs.allPages(keyPath) };
-    return { studentImgs: [await pdfs.image(studentPath, q.page, q.region)], keyImgs: [await pdfs.image(keyPath, q.page, q.region)] };
+  const viewsFor = async (studentPath: string[], fits: Fits, q: Question, full: boolean): Promise<Views> => {
+    if (full) { const all = async (p: string[]) => (await pdfs.allPages(p)).map(page => ({ page, box: WHOLE })); return { studentViews: await all(studentPath), keyViews: await all(keyPath), notice: '' }; }
+    const fit = fits[q.page - 1], keyPage = await pdfs.page(keyPath, q.page), spot = fit && locate(fit, q.region);
+    if (fit && spot?.sure) {
+      const box = grow(q.region, spot.margin);
+      return { studentViews: [{ page: await pdfs.straight(studentPath, q.page, fit), box: onStraight(box) }], keyViews: [{ page: keyPage, box }], notice: '' };
+    }
+    // Not sure where the answer is, so show the whole page and only point at the likely spot.
+    const { x, y, width, height } = q.region, place = fit ? placer(fit) : (a: number, b: number): [number, number] => [a, b];
+    const outline = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]].map(([a, b]) => place(a, b));
+    return { studentViews: [{ page: await pdfs.page(studentPath, q.page), box: WHOLE, outline }], keyViews: [{ page: keyPage, box: grow(q.region, 0.02) }],
+      notice: fit ? "This question couldn't be lined up with the key reliably, so here is the whole page. The dashed box is a guess." : "This page doesn't look like the key's page, so here is the whole page. Check that the pages are in order." };
   };
+  const prepare = (list: Student[], cls: string) => aligner.prepare(list.filter(s => s.file).map(s => [course, assignment, cls, s.file!]));
   const openStudent = async (student: Student, cls: string, qIndex: number, fromQueue: boolean): Promise<boolean> => {
     if (!student.file) { note([`No PDF for ${student.student_id}`]); return false; }
     const id = ++gradingLoad.current; const path = [course, assignment, cls, student.file];
-    pdfs.drop([keyPath, path]);
+    pdfs.drop([keyPath, path]); setOpening(`Opening ${student.student_id}…`);
     try {
       const pageMismatch = (await pdfs.doc(path)).numPages !== (await pdfs.doc(keyPath)).numPages;
-      const images = await imagesFor(path, questions[qIndex], pageMismatch);
-      if (id === gradingLoad.current) setGrading({ student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, fromQueue, ...images });
+      const fits = pageMismatch ? [] : await aligner.student(path);
+      const views = await viewsFor(path, fits, questions[qIndex], pageMismatch);
+      if (id === gradingLoad.current) setGrading({ fits, student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, fromQueue, ...views });
       return true;
     } catch (e) {
       if (id !== gradingLoad.current) return true; // another student was opened meanwhile
       note([`${cls}/${student.file}: ${errorText(e)}`]); return false;
-    }
+    } finally { if (id === gradingLoad.current) setOpening(''); }
   };
   const showQuestion = (g: Grading, qIndex: number, showFull = g.showFull) => attempt(async () => {
     const id = ++gradingLoad.current;
     try {
-      const images = await imagesFor([course, assignment, g.className, g.file], questions[qIndex], showFull || g.pageMismatch);
-      if (id === gradingLoad.current) setGrading(now => now && { ...now, qIndex, showFull, ...images });
+      const views = await viewsFor([course, assignment, g.className, g.file], g.fits, questions[qIndex], showFull || g.pageMismatch);
+      if (id === gradingLoad.current) setGrading(now => now && { ...now, qIndex, showFull, ...views });
     } catch (e) { if (id === gradingLoad.current) throw e; } // an outdated load fails when its PDF is dropped
   });
   // Opens the first student with an ungraded question; students without a readable PDF are skipped and counted.
   const nextInQueue = async () => {
     let skipped = 0;
     for (const cls of className ? [className] : linked.map(l => l.name)) {
-      const { students, problems } = await classWork(course, assignment, cls); note(problems);
+      const { students, problems } = await classWork(course, assignment, cls); note(problems); prepare(students, cls);
       for (const s of students) {
         if (!s.file && !s.segment?.present) continue; // N/A
         const qIndex = questions.findIndex(q => isEmpty(s.segment?.points[q.id])); if (qIndex < 0) continue;
@@ -308,6 +325,8 @@ export default function App() {
   const canUpload = !uploading && (className ? linkedNames.has(className) : linked.length > 0);
   const whyNot = !hasKeyPdf ? 'Upload a key first.' : !questions.length ? 'Draw a box around each question on the key first.' : noPoints.length ? `Give every question points first (${noPoints.join(', ')}).` : held ? 'Confirm or discard your question changes first.' : className && !linkedNames.has(className) ? `${className} isn't linked to ${assignment}. Use the green + to link it.` : !linked.length ? 'Link a class with the green + first.' : !keyPages ? "The key isn't loaded yet." : questions.some(x => x.page > keyPages) ? "Some boxes are on pages this key doesn't have. Delete them or replace the key." : '';
   const canGrade = !whyNot && !uploading;
+  // Line pages up ahead of time, once the key is ready.
+  useEffect(() => { if (assignment && className && canGrade) prepare(students, className); }, [students, canGrade]);
   const byId = new Map(students.map(s => [s.student_id, s]));
   // Opens at the first ungraded question, or at the start when everything is graded.
   const clickStudent = (id: string) => {
@@ -367,10 +386,11 @@ export default function App() {
       <h2>{[course, assignment, className].filter(Boolean).join(' › ') || 'Select a course'}</h2>
       {held && <div className="banner"><p>Warning: this will clear {gradedCount} student's grades for {held.assignment}</p><button onClick={confirmHeld}>Confirm</button><button onClick={() => attempt(() => loadAssignment(course, assignment, true))}>Discard</button></div>}
       {assignment && <section><h3>Grade</h3>
-        <p><button onClick={() => change(nextInQueue)} disabled={!canGrade}>Grade</button> <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button> {gradeStatus} {whyNot}</p>
+        <p><button onClick={() => change(nextInQueue)} disabled={!canGrade}>Grade</button> <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button> {opening || gradeStatus} {whyNot} {aligning && <span className="badge">{aligning}</span>}</p>
       </section>}
       {grading && q && <section className="grading"><h3>Grading {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
-        <div className="grade-pages"><div><h4>Student</h4>{grading.studentImgs.map((src, i) => <img key={i} src={src} alt="student answer" />)}</div><div><h4>Key</h4>{grading.keyImgs.map((src, i) => <img key={i} src={src} alt="key answer" />)}</div></div>
+        {grading.notice && <p className="notice">{grading.notice}</p>}
+        <div className="grade-pages"><div><h4>Student</h4>{grading.studentViews.map((v, i) => <Viewer key={i} view={v} label="student answer" />)}</div><div><h4>Key</h4>{grading.keyViews.map((v, i) => <Viewer key={i} view={v} label="key answer" />)}</div></div>
         <form className="grade-bar" onSubmit={e => { e.preventDefault(); void confirmGrades(); }}>
           <label>Points (max {key.maxPoints[q.id] ?? 'not set'}) <input key={`${grading.className}/${grading.student.student_id}/${q.id}`} autoFocus inputMode="decimal" value={grading.points[q.id] ?? ''} onChange={e => setPoints(q.id, e.target.value)} /></label>
           <button type="submit">Confirm &amp; save</button>

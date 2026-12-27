@@ -41,7 +41,8 @@ button:disabled{opacity:.5;cursor:default}
 .key-page img{display:block;width:100%}
 .q-box{position:absolute;border:2px solid var(--accent);background:rgba(10,108,255,.08);pointer-events:none}
 .q-box span{background:var(--accent);color:#fff;font-size:11px;padding:0 4px}.q-box.drawing{border-style:dashed}
-.grade-pages{display:grid;grid-template-columns:1fr 1fr;gap:16px}.grade-pages h4{margin:0 0 4px}.grade-pages img{display:block;max-width:100%;border:1px solid var(--border);margin-bottom:8px}
+.grade-pages{display:grid;grid-template-columns:1fr 1fr;gap:16px}.grade-pages h4{margin:0 0 4px}.viewer{position:relative;border:1px solid var(--border);margin-bottom:8px;overflow:hidden;background:#808080}.viewer canvas{display:block;cursor:grab;touch-action:none}.viewer canvas:active{cursor:grabbing}.viewer-tools{position:absolute;right:6px;top:6px;display:flex;gap:4px;opacity:.85}
+.notice{color:var(--banner-border)}
 .grade-bar{position:sticky;bottom:-12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--panel);padding:10px 0}.grade-bar input{width:80px}
 .key-editor h4{margin:12px 0 4px}.key-list{position:sticky;top:0;align-self:start}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button.primary:hover{filter:brightness(1.1)}

@@ -23,13 +23,14 @@ node node_modules/electron/install.js
 2. **Assignment.** Create an assignment, select it, and link classes with the green `+`.
 3. **Key.** *Upload key PDF*, drag a box around each question, give each one points (Enter jumps to the next), then *Save key*. *Edit key* reopens it.
 4. **Student work.** Name each PDF with the student ID (`001.pdf`), click *Upload student submissions*, and pick the files or their folder. Select a class first to upload to just that class.
-5. **Grade.** Click *Grade*, type points, press Enter. It moves to the next question, then the next student.
+5. **Grade.** Click *Grade*, type points, press Enter. It moves to the next question, then the next student. Drag or pinch the pages to see more.
 
 Grades are in `<workspace>/<course>/gradebook.csv`. Deleted items go to `<workspace>/.trash/`. *Export key* saves a folder with `key.pdf` and `key.json`; *Import key* loads one, including straight from another assignment's folder.
 
 ## Limits (v1)
 
-- Student PDFs must have the key's layout, page size and page order. If the page count differs, you grade from full pages.
+- Student PDFs must be the same worksheet as the key, with pages in the same order. If the page count differs, you grade from full pages.
+- Tilted, skewed, upside-down and mildly curled scans are straightened to match the key. When the app isn't sure, it shows the whole page and says so.
 
 ## Develop
 

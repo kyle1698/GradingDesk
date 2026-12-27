@@ -359,6 +359,25 @@ handle('submissions:import', async (course: string, assignment: string, subs: Su
   } finally { if (flagged) await saveBook(course, book); } // keep the flags even if a later copy fails
 });
 
+// Saved page alignments, in <class>/alignment/<student>.json. Only valid for the exact PDFs they were made from.
+const alignmentFile = (course: string, assignment: string, className: string, file: string) => path.join(assignmentDir(course, assignment), className, 'alignment', `${file.replace(/\.pdf$/i, '')}.json`);
+async function alignmentStamp(course: string, assignment: string, className: string, file: string, version: number): Promise<string> {
+  const base = assignmentDir(course, assignment); const stamps = [String(version)];
+  for (const f of [path.join(base, 'key.pdf'), path.join(base, className, file)]) { const s = await fs.stat(f); stamps.push(`${s.size}-${s.mtimeMs}`); }
+  return stamps.join('/');
+}
+handle('align:read', async (course: string, assignment: string, className: string, file: string, version: number) => {
+  const stamp = await alignmentStamp(course, assignment, className, file, version);
+  const text = await ifMissing<string | null>(fs.readFile(alignmentFile(course, assignment, className, file), 'utf8'), null);
+  if (text === null) return { stamp, fits: null };
+  try { const saved = JSON.parse(text); return { stamp, fits: saved.stamp === stamp && Array.isArray(saved.fits) ? saved.fits : null }; }
+  catch (e) { console.warn(`Damaged alignment for ${className}/${file}; it will be worked out again.`, e); return { stamp, fits: null }; }
+});
+handle('align:save', async (course: string, assignment: string, className: string, file: string, stamp: string, fits: unknown[]) => {
+  if (stamp !== await alignmentStamp(course, assignment, className, file, Number(stamp.split('/')[0]))) return; // a PDF was replaced meanwhile, so this no longer applies
+  await atomicWrite(alignmentFile(course, assignment, className, file), JSON.stringify({ stamp, fits }));
+});
+
 // PDFs. className '' reads from the assignment folder itself (key.pdf).
 handle('pdf:list', (course: string, assignment: string, className: string) => listDir(path.join(assignmentDir(course, assignment), className)));
 handle('pdf:read', (course: string, assignment: string, className: string, file: string) => fs.readFile(path.join(assignmentDir(course, assignment), className, file)));

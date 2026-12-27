@@ -32,9 +32,15 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 - Gradebook writes are atomic (temp file + rename) and all file handlers run one at a time through `handle()`; dialogs stay outside that queue. Moving or resizing a box flags graded rows `stale` in the CSV; so does replacing a graded student's PDF (shown as `Recheck`); replacing `key.pdf` does not. Adding/removing a question clears the assignment's grades, only after the teacher confirms (`resetGrades`).
 - Core logic lives in `src/core/` (pure TS, tested in `tests/core.test.ts`); main process in `src/main/`; UI in `src/renderer/`. Keep core free of Electron/DOM imports. No silent errors: validate inputs, assert state, surface failures in the UI.
 
+## Straightening
+
+- `src/core/align.ts` matches printed strokes on the key page to the student page: rough search → patches + consensus homography → optional smooth bend for curled paper. `locate()` decides per question whether to trust it and how much margin to add; unsure → whole page plus a notice, never a silent guess. Originals are never modified.
+- Runs in web workers via `src/renderer/aligner.ts`, in the background after upload. Saved to `<class>/alignment/<student>.json`, keyed on size+mtime of both PDFs and `ALIGN_VERSION` (bump it when results change).
+- Tuned on simulated photos only (in the last run 0 of 1188 trusted answers were >3% off; earlier runs had about 0.1-0.3%, all cut-off or curled pages). When changing it, score it on random photos it wasn't tuned on, and count *trusted but wrong* first.
+
 ## Performance & stability
 
-- **Fast/responsive is a top priority** — no hangs or large load times. `PdfCache` (`src/renderer/pdf.ts`) keeps the key and the current student only; rendered pages are ~8 MB each, so `drop()` the rest. PDFs cross IPC as bytes, not base64.
+- **Fast/responsive is a top priority** — no hangs or large load times. `PdfCache` (`src/renderer/pdf.ts`) keeps the key and the current student only; rendered pages are ~12 MB each, so `drop()` the rest. PDFs cross IPC as bytes, not base64.
 - **Stable**: call the main process only through `invoke()` in `App.tsx`, and wrap UI actions in `attempt()` (shows errors) or `change()` (also saves/asks about unsaved work first; use it for anything that leaves or replaces the current view). Loads that can overlap take a number and drop outdated results. Validate names/existence/duplicates in main handlers.
 
 ## Verify
