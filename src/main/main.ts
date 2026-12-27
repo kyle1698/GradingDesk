@@ -18,7 +18,7 @@ import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
 import { setCurve, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
 import { questionsWithoutPoints } from '../core/regions';
-import { isLocked, lockedMessage, reportUrl } from '../core/support';
+import { isLocked, lockedMessage } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
 
@@ -83,9 +83,9 @@ async function useWorkspace(p: string) {
   await atomicWrite(settingsFile(), JSON.stringify({ ...s, workspace: p, recents: pruneRecents(updateRecents(last.reduce((all, x) => updateRecents(all, x), s.recents ?? []), p), existsSync) }, null, 2));
   return p;
 }
-async function useAsDefault(p: string) {
+async function setDefault(p: string) {
   await fs.mkdir(p, { recursive: true }); await assertWritable(p);
-  await atomicWrite(settingsFile(), JSON.stringify({ ...await loadSettings(), home: p }, null, 2)); return useWorkspace(p);
+  await atomicWrite(settingsFile(), JSON.stringify({ ...await loadSettings(), home: p }, null, 2)); return p;
 }
 async function assertWritable(p: string) { try { await fs.access(p, constants.W_OK); } catch { throw new Error(`Workspace folder is not writable: ${p}`); } }
 
@@ -211,14 +211,14 @@ async function pickNewWorkspace(): Promise<string | null> {
   await assertWritable(p); return p;
 }
 ipcMain.handle('workspace:new', async () => { const p = await pickNewWorkspace(); return p && useWorkspace(p); });
-ipcMain.handle('workspace:pick-default', async () => { const p = await pickNewWorkspace(); return p && useAsDefault(p); });
+ipcMain.handle('workspace:pick-default', async () => { const p = await pickNewWorkspace(); return p && setDefault(p); });
 
 handle('workspace:current', async () => {
   const { home, workspace, recents = [] } = await loadSettings();
-  return { path: root(), default: home ?? suggestedRoot(), chosen: !!home, first: !home && !workspace && !(await listDirs(hiddenRoot())).length, recents: pruneRecents(recents, existsSync) };
+  return { path: root(), default: home ?? suggestedRoot(), chosen: !!home, first: !home && !workspace && !(await listDirs(hiddenRoot())).length, recents: pruneRecents(recents, existsSync).filter(r => r !== home) }; // the default has its own button
 });
 handle('workspace:recent', useWorkspace);
-handle('workspace:use-default', async () => useAsDefault((await loadSettings()).home ?? suggestedRoot()));
+handle('workspace:use-default', async () => useWorkspace(await setDefault((await loadSettings()).home ?? suggestedRoot())));
 
 // Courses
 handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.')).sort());
@@ -597,11 +597,16 @@ function createWindow() {
     app.quit();
   });
 }
+function openSettings() { // Macs keep the menu when the window is closed
+  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('menu:settings'); else { createWindow(); win().webContents.once('did-finish-load', () => win().webContents.send('menu:settings')); }
+}
 function setMenu() {
-  const system = `${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform} ${process.getSystemVersion()} (${process.arch})`;
+  const mac = process.platform === 'darwin', line = { type: 'separator' as const };
+  const settings = { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: openSettings };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []), { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
-    { role: 'help', submenu: [{ label: 'Report a problem on GitHub…', click: () => void shell.openExternal(reportUrl(app.getVersion(), system)) }, { type: 'separator' }, { label: `Version ${app.getVersion()}`, enabled: false }] },
+    ...(mac ? [{ role: 'appMenu' as const, submenu: [{ role: 'about' as const }, line, settings, line, { role: 'services' as const }, line, { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }, line, { role: 'quit' as const }] }] : []),
+    mac ? { role: 'fileMenu' } : { role: 'fileMenu', submenu: [settings, line, { role: 'quit' }] }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+    { role: 'help', submenu: [{ label: `Version ${app.getVersion()}`, enabled: false }] },
   ]));
 }
 // Two copies would overwrite each other's grades, so a second one hands over to the first and stops.

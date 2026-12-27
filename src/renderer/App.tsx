@@ -191,9 +191,14 @@ export default function App() {
     if (await invoke(channel, ...args)) await showWorkspace(); // null: picker cancelled
   });
   const showWorkspace = async () => { await showCourse(''); await loadWorkspace(); setView('grading'); setTrail({ stops: [{ view: 'grading', course: '', place: COURSE_LEVEL }], at: 0 }); };
-  const useDefault = async (channel: string) => {
-    try { if (await okToLeave() && await invoke(channel)) { setAskDefault(false); await showWorkspace(); } return null; } catch (e) { return errorText(e); }
+  const openDefault = async () => {
+    try { if (await okToLeave()) { await invoke('workspace:use-default'); setAskDefault(false); await showWorkspace(); } return null; } catch (e) { return errorText(e); }
   };
+  const pickDefault = async () => { // choosing it for the first time also opens it; changing it in Settings doesn't leave the current workspace
+    try { if (!(await invoke('workspace:pick-default'))) return null; } catch (e) { return errorText(e); }
+    if (!ws.chosen) return openDefault(); await attempt(loadWorkspace); return null;
+  };
+  useEffect(() => { (window as any).api?.onSettings(() => { if (!document.querySelector('dialog[open]')) setAskDefault(true); }); }, []); // one window at a time
   const classRowClick = (cl: string, e: React.MouseEvent) => {
     const idx = classes.indexOf(cl);
     if (e.metaKey || e.ctrlKey) { setBulk(prev => { const n = new Set(prev); n.has(cl) ? n.delete(cl) : n.add(cl); return n; }); lastClassIdx.current = idx; return; }
@@ -527,7 +532,7 @@ export default function App() {
       <span className="tools"><button aria-label="Back" title={`Back (${MOD}[ or the mouse's back button)`} disabled={stepTo(-1) === null} onClick={() => step(-1)}>←</button><button aria-label="Forward" title={`Forward (${MOD}] or the mouse's forward button)`} disabled={stepTo(1) === null} onClick={() => step(1)}>→</button></span>
       <span className="tools" role="tablist">{(['grading', 'gradebook'] as const).map(v => <button key={v} role="tab" aria-selected={v === view} className={v === view ? 'on' : ''} onClick={() => { if (v !== view) void visit({ view: v, course, place }); }}>{v === 'grading' ? 'Grading' : 'Gradebook'}</button>)}</span>
       <span className="ws">Workspace: {ws.path}</span>
-      <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button onClick={() => setAskDefault(true)}>Default workspace</button><button onClick={resetLayout}>Reset layout</button>
+      <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button disabled={ws.chosen && ws.path === ws.default} onClick={() => ws.chosen ? attempt(async () => { const e = await openDefault(); if (e) throw new Error(e); }) : setAskDefault(true)}>Default workspace</button><button onClick={resetLayout}>Reset layout</button>
       <div className="recents"><button onClick={() => setRecentsOpen(o => !o)}>Recent ▾</button>
         {recentsOpen && <><div className="click-away" onClick={() => setRecentsOpen(false)} /><div className="menu">{ws.recents.map(r => <button key={r} onClick={() => { setRecentsOpen(false); if (r !== ws.path) void switchWorkspace('workspace:recent', r); }}>{r === ws.path ? '✓ ' : ''}{r}</button>)}</div></>}</div>
     </header>
@@ -632,7 +637,7 @@ export default function App() {
       </section>}
     </div>
     </div>
-    {askDefault && <DefaultWorkspaceDialog path={ws.default} chosen={ws.chosen} first={ws.first} onUse={useDefault} onClose={() => setAskDefault(false)} />}
+    {askDefault && <DefaultWorkspaceDialog path={ws.default} chosen={ws.chosen} first={ws.first} onUse={openDefault} onPick={pickDefault} onClose={() => setAskDefault(false)} />}
     {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
     {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
   </div>;

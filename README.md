@@ -4,7 +4,7 @@
 
 ## Install
 
-Download the installer for Windows or Mac from [Releases](https://github.com/kyle1698/GradingDesk/releases), and follow the steps there to get past the "unknown developer" warning. Found a problem? Use *Help > Report a problem on GitHub*.
+Download the installer for Windows or Mac from [Releases](https://github.com/kyle1698/GradingDesk/releases), and follow the steps there to get past the "unknown developer" warning.
 
 ## Run from source
 
@@ -18,7 +18,7 @@ The first `npm start` downloads Electron, so it needs the internet once.
 
 ## Use
 
-1. **Where things are kept.** The first time you open it, GradingDesk asks where to keep your courses. They're normal files in that folder, so back it up like any other. *Default workspace* at the top opens or changes it.
+1. **Where things are kept.** The first time you open it, GradingDesk asks where to keep your courses. They're normal files in that folder, so back it up like any other. *Default workspace* at the top opens it, and *Settings* in the menu bar changes it.
 2. **Course and class.** Create a course and choose how its final grades work: total points, or weighted sections like Homework 40% and Tests 60% (change it later from the course's ⋯ menu). Create a class, select the class and use *Import CSV* under Students (columns `student_id,name`).
 3. **Assignment.** Create an assignment, pick its section if the course has several, select it, and link classes with the green `+`.
 4. **Key.** *Upload key PDF*, drag a box around each question, give each one points (Enter jumps to the next), then *Save key*. *Edit key* reopens it: *Redraw* changes a question's box and keeps its grades, *Add question* draws more. Only deleting a question erases points, and only that question's.
