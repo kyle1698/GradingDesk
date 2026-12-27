@@ -40,7 +40,10 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 - `src/core/finalGrades.ts` works out everything the view shows (`gradebook:read`) from `gradebook.csv` plus `grade_format.json`, and stores nothing. A section is the average of its percentages, or points earned out of possible; the final is the weighted average of sections, scaled up over sections with nothing counted yet.
 - Only `Graded` work counts. Missing work counts only if the assignment has `missingAs` (a percent, in `grade_format.json`). Averages leave missing work out either way.
 - `src/renderer/Gradebook.tsx` is view only: clicking a score opens it in the grading view. Rules that change final grades belong in `grade_format.json`, never in `gradebook.csv`.
-- Planned next: score distributions (class and assignment), then curve previews.
+- Distributions (`src/core/stats.ts`, `src/renderer/Distribution.tsx`): one small chart per class on a shared scale. Assignment charts leave missing work out; final-grade charts follow the missing rule because finals do.
+- Every move between pages goes through `visit()` in `App.tsx`, which keeps the back/forward trail and asks about unsaved work. The grading view's own selections aren't in the trail, only students opened from the gradebook.
+- ⌘Z: pen strokes in the grading view, key edits in the key editor (`shortcut()`). Typing in a field undoes itself. Key undo is dropped whenever the key is reloaded, because erased points can't come back.
+- Planned next: curve previews.
 
 ## Straightening
 

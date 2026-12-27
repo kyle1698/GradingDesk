@@ -2,9 +2,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { mean, percentOf, type AssignmentInfo, type GradebookView, type Score, type StudentGrades } from '../core/finalGrades';
 import { parsePoints } from '../core/gradebook';
+import { Distribution, type Group } from './Distribution';
 
-export type Place = { cls: string; assignment: string; student: string }; // blank: all classes / no assignment or student opened
-export const COURSE_LEVEL: Place = { cls: '', assignment: '', student: '' };
+export type Place = { cls: string; assignment: string; student: string; chart: boolean }; // blank: all classes / no assignment or student opened. chart: distribution instead of the table
+export const COURSE_LEVEL: Place = { cls: '', assignment: '', student: '', chart: false };
 export type OpenScore = { className: string; student_id: string; assignment: string; question?: string };
 type Props = {
   data: GradebookView; course: string; courses: string[]; place: Place; setPlace: (p: Place) => void;
@@ -24,11 +25,13 @@ export function Gradebook({ data, course, courses, place, setPlace, onCourse, on
       <select aria-label="Course" value={course} onChange={e => onCourse(e.target.value)}><option value="" disabled>Select a course</option>{courses.map(c => <option key={c}>{c}</option>)}</select>
       {course && <><select aria-label="Class" value={place.cls} onChange={e => setPlace({ ...place, cls: e.target.value })}><option value="">All classes</option>{classes.map(c => <option key={c}>{c}</option>)}</select>
         <button onClick={onFormat}>Grade format</button>
-        {(assignment || student) && <button onClick={() => setPlace({ ...COURSE_LEVEL, cls: place.cls })}>← All assignments</button>}</>}
+        {(assignment || student) && <button onClick={() => setPlace({ ...COURSE_LEVEL, cls: place.cls, chart: place.chart && !student })}>All assignments</button>}
+        {!student && <span className="tools" role="tablist">{[false, true].map(c => <button key={String(c)} role="tab" aria-selected={c === place.chart} className={c === place.chart ? 'on' : ''} onClick={() => { if (c !== place.chart) setPlace({ ...place, chart: c }); }}>{c ? 'Distribution' : 'Table'}</button>)}</span>}</>}
     </div>
     {course && <>
       {data.problem && <p className="notice">No final grades yet: {data.problem} <button onClick={onFormat}>Set grade format</button></p>}
-      {student ? <StudentPage s={student} data={data} open={open} onAssignment={a => setPlace({ ...place, student: '', assignment: a })} />
+      {student ? <StudentPage s={student} data={data} open={open} onAssignment={a => setPlace({ ...place, student: '', assignment: a, chart: false })} />
+        : place.chart ? <ChartPage data={data} students={students} a={assignment} classes={place.cls ? [place.cls] : classes} onPick={name => setPlace({ ...place, assignment: name })} />
         : assignment ? <AssignmentPage a={assignment} {...shared} missing={<MissingRule key={assignment.name} assignments={[assignment]} onSet={onMissing} />} />
         : <CoursePage data={data} {...shared} onAssignment={a => setPlace({ ...place, assignment: a })} missing={data.assignments.length > 0 && <MissingRule assignments={data.assignments} onSet={onMissing} />} />}
       {data.former > 0 && <p className="muted">{data.former} student(s) with grades are no longer in a class list, so they aren't shown.</p>}
@@ -36,11 +39,22 @@ export function Gradebook({ data, course, courses, place, setPlace, onCourse, on
   </main>;
 }
 
+// Assignment scores leave missing work out, so zeros can't distort the shape. Final grades already follow the course's missing rule.
+function ChartPage({ data, students, a, classes, onPick }: { data: GradebookView; students: StudentGrades[]; a?: AssignmentInfo; classes: string[]; onPick: (assignment: string) => void }) {
+  const percent = (s: StudentGrades) => a ? (s.scores[a.name].status === 'Graded' ? percentOf(s.scores[a.name].earned, a.max!) : null) : s.final;
+  const groups = classes.map((name): Group => {
+    const inClass = students.filter(s => s.className === name && s.scores[a?.name ?? '']?.status !== 'N/A'), scores = inClass.flatMap(s => { const p = percent(s); return p === null ? [] : [{ student: `${s.student_id} ${s.name}`, percent: p }]; });
+    return { name, scores, left: inClass.length - scores.length };
+  });
+  return <><div className="bar-row"><label>Show <select aria-label="Show" value={a?.name ?? ''} onChange={e => onPick(e.target.value)}><option value="">Final grades</option>{data.assignments.map(x => <option key={x.name} value={x.name}>{x.name}</option>)}</select></label></div>
+    <Distribution groups={groups} leftLabel={a ? 'Not counted' : 'No grade yet'} /></>;
+}
+
 type Shared = { students: StudentGrades[]; open: (s: StudentGrades, a: AssignmentInfo, question?: string) => void; nameCell: (s: StudentGrades) => ReactNode; missing: ReactNode };
 function CoursePage({ data, students, open, nameCell, missing, onAssignment }: Shared & { data: GradebookView; onAssignment: (a: string) => void }) {
   if (!data.students.length) return <p>No students yet. Add a class and import its list in the grading view.</p>;
   return <>{missing}<div className="sheet"><table>
-    <thead><tr><th>Class</th><th>Student</th>{data.assignments.map(a => <th key={a.name}><button className="link" onClick={() => onAssignment(a.name)}>{a.name}</button><small>{[a.section, a.max === null ? 'key not finished' : `${num(a.max)} points`].filter(Boolean).join(' · ')}</small></th>)}<th>Final</th></tr></thead>
+    <thead><tr><th>Class</th><th className="name">Student</th>{data.assignments.map(a => <th key={a.name}><button className="link" onClick={() => onAssignment(a.name)}>{a.name}</button><small>{[a.section, a.max === null ? 'key not finished' : `${num(a.max)} points`].filter(Boolean).join(' · ')}</small></th>)}<th>Final</th></tr></thead>
     <tbody>{students.map(s => <tr key={idOf(s)}>{nameCell(s)}{data.assignments.map(a => <td key={a.name}><ScoreCell score={s.scores[a.name]} a={a} onClick={() => open(s, a)} /></td>)}<td><b>{pct(s.final)}</b></td></tr>)}</tbody>
     <tfoot><tr><td /><th scope="row">Average</th>{data.assignments.map(a => <td key={a.name}>{pct(mean(finished(students, a).map(s => percentOf(s.scores[a.name].earned, a.max!)).filter(p => p !== null)))}</td>)}<td><b>{pct(mean(students.map(s => s.final).filter(f => f !== null)))}</b></td></tr></tfoot>
   </table></div></>;
@@ -52,7 +66,7 @@ function AssignmentPage({ a, students, open, nameCell, missing }: Shared & { a: 
   const done = finished(students, a), average = (value: (s: StudentGrades) => number) => mean(done.map(value));
   const total = average(s => s.scores[a.name].earned);
   return <><h2>{a.name} <small>{a.section}</small></h2>{missing}<div className="sheet"><table>
-    <thead><tr><th>Class</th><th>Student</th><th>Score</th>{a.questions.map(q => <th key={q.id}>{q.id}<small>{q.max === null ? 'no points set' : `of ${num(q.max)}`}</small></th>)}</tr></thead>
+    <thead><tr><th>Class</th><th className="name">Student</th><th>Score</th>{a.questions.map(q => <th key={q.id}>{q.id}<small>{q.max === null ? 'no points set' : `of ${num(q.max)}`}</small></th>)}</tr></thead>
     <tbody>{students.map(s => { const score = s.scores[a.name]; return <tr key={idOf(s)}>{nameCell(s)}<td><ScoreCell score={score} a={a} onClick={() => open(s, a)} /></td>
       {a.questions.map(q => <td key={q.id}>{score.points[q.id] && <button className={`link ${score.recheck.includes(q.id) ? 'warn' : ''}`} title={score.recheck.includes(q.id) ? 'Needs a recheck' : undefined} onClick={() => open(s, a, q.id)}>{score.points[q.id]}</button>}</td>)}</tr>; })}</tbody>
     <tfoot><tr><td /><th scope="row">Average of {done.length} graded</th><td>{total === null ? '–' : <>{num(total)}/{num(a.max!)} <small>{pct(percentOf(total, a.max!))}</small></>}</td>

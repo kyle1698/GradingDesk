@@ -24,8 +24,9 @@ import './styles.css';
 type Student = ManifestEntry & { file?: string; segment?: Segment };
 type Views = { studentViews: View[]; keyViews: View[]; notice: string };
 type Queue = { classes: string[]; only: 'ungraded' | 'recheck' };
+type Stop = { view: 'grading' | 'gradebook'; course: string; place: Place; score?: OpenScore };
 type Target = { className: string; id: string };
-type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: Queue | null; regrade: Target[] | null; recheck: string[] };
+type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; redo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: Queue | null; regrade: Target[] | null; recheck: string[] };
 // queue: students being graded in a row. regrade: visit every question, then these students.
 // recheck: questions this student still needs confirmed again.
 type KeySave = { course: string; assignment: string; doc: AnswerKey; warning?: string }; // warning: what saving would erase, shown until the teacher decides
@@ -72,6 +73,8 @@ export default function App() {
   // What dragging on the key does: 'add' draws new questions until turned off, { id } replaces that question's box once.
   const [drawMode, setDrawMode] = useState<'add' | { id: string } | null>(null);
   const [view, setView] = useState<'grading' | 'gradebook'>('grading'); const [grades, setGrades] = useState<GradebookView | null>(null); const [place, setPlace] = useState<Place>(COURSE_LEVEL);
+  // Pages visited, for back and forward. Going back to the grading view keeps whatever is selected there now.
+  const [trail, setTrail] = useState<{ stops: Stop[]; at: number }>({ stops: [{ view: 'grading', course: '', place: COURSE_LEVEL }], at: 0 });
   const [toOpen, setToOpen] = useState<OpenScore | null>(null); // a score clicked in the gradebook, opened once its assignment has loaded
   const [format, setFormat] = useState<GradeFormat | null>(null);
   const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradeFormat | null; assignments: string[] } | null>(null); const [sectionFor, setSectionFor] = useState(''); // open dialogs
@@ -97,7 +100,12 @@ export default function App() {
     if (s) saving.current = saving.current.then(() => writeKey(s));
     return saving.current;
   };
-  const editKey = (unsorted: Question[], k: KeyDoc) => {
+  // Undo for the key editor. Forgotten when the key is reloaded, e.g. after confirming that points are erased, since undo can't bring those back.
+  type KeyState = { questions: Question[]; key: KeyDoc };
+  const keyPast = useRef<KeyState[]>([]), keyFuture = useRef<KeyState[]>([]);
+  const stepKey = (from: KeyState[], to: KeyState[]) => { const s = from.pop(); if (!s) return; to.push({ questions, key }); setDrawMode(null); putKey(s.questions, s.key); };
+  const editKey = (qs: Question[], k: KeyDoc) => { keyPast.current.push({ questions, key }); keyFuture.current = []; putKey(qs, k); };
+  const putKey = (unsorted: Question[], k: KeyDoc) => {
     const qs = inOrder(unsorted);
     setQuestions(qs); setKey(k); setSaveState('Saving…');
     pendingSave.current = { course, assignment, doc: { questions: qs, maxPoints: k.maxPoints } };
@@ -119,6 +127,7 @@ export default function App() {
   const loadAssignment = async (c: string, a: string, editing = false) => {
     const id = ++assignmentLoad.current;
     closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); setDrawMode(null); setSaveState(''); setGradeStatus('');
+    keyPast.current = []; keyFuture.current = [];
     setQuestions([]); setKey({ maxPoints: {} }); setHasKeyPdf(false); setKeyImgs([]); setKeyPages(0); setLinked([]);
     if (!c || !a) return;
     const { r, show } = await loadCounts(c, a);
@@ -174,7 +183,7 @@ export default function App() {
   const showClass = async (cl: string) => { setClassName(cl); setStudents([]); setGradeStatus(''); await loadClass(course, assignment, cl); };
   const switchWorkspace = (channel: string, ...args: string[]) => change(async () => {
     if (!(await invoke(channel, ...args))) return; // picker cancelled
-    await showCourse(''); await loadWorkspace();
+    await showCourse(''); await loadWorkspace(); setView('grading'); setTrail({ stops: [{ view: 'grading', course: '', place: COURSE_LEVEL }], at: 0 });
   });
   const classRowClick = (cl: string, e: React.MouseEvent) => {
     const idx = classes.indexOf(cl);
@@ -326,18 +335,20 @@ export default function App() {
       const fits = pageMismatch ? [] : await aligner.student(path);
       const strokes: Stroke[] = await invoke('marks:read', course, assignment, cls, student.student_id);
       const views = await viewsFor(path, fits, questions[qIndex], pageMismatch);
-      if (id === gradingLoad.current) { setTool('pen'); setGrading({ fits, strokes, undo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, queue, regrade, recheck: student.segment?.recheck ?? [], ...views }); }
+      if (id === gradingLoad.current) { setTool('pen'); setGrading({ fits, strokes, undo: [], redo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, queue, regrade, recheck: student.segment?.recheck ?? [], ...views }); }
       return true;
     } catch (e) {
       if (id !== gradingLoad.current) return true; // another student was opened meanwhile
       note([`${cls}/${student.file}: ${errorText(e)}`]); return false;
     } finally { if (id === gradingLoad.current) setOpening(''); }
   };
+  // Typing and drawing share one undo shortcut, since the cursor stays in the points box: it undoes whichever came last.
+  const lastEdit = useRef<'marks' | 'text'>('marks');
   const showQuestion = (g: Grading, qIndex: number, showFull = g.showFull) => attempt(async () => {
     const id = ++gradingLoad.current;
     try {
       const views = await viewsFor([course, assignment, g.className, g.file], g.fits, questions[qIndex], showFull || g.pageMismatch);
-      if (id === gradingLoad.current) setGrading(now => now && { ...now, qIndex, showFull, ...views });
+      if (id === gradingLoad.current) { lastEdit.current = 'marks'; setGrading(now => now && { ...now, qIndex, showFull, ...views }); }
     } catch (e) { if (id === gradingLoad.current) throw e; } // an outdated load fails when its PDF is dropped
   });
   // Opens the first student with an ungraded question; students without a readable PDF are skipped and counted.
@@ -374,8 +385,9 @@ export default function App() {
     const left = queue.only === 'ungraded' && rechecks ? ` ${rechecks} student(s) need a recheck.` : '';
     closeGrading(); setGradeStatus((skipped ? `Done, except ${skipped} student(s) with a missing or unreadable PDF.` : queue.only === 'recheck' ? 'All rechecked.' : 'All graded.') + left);
   };
-  const setStrokes = (change: (old: Stroke[]) => Stroke[]) => setGrading(g => g && { ...g, dirty: true, strokes: change(g.strokes), undo: [...g.undo, g.strokes] });
-  const undoStroke = () => setGrading(g => g && g.undo.length ? { ...g, dirty: true, strokes: g.undo[g.undo.length - 1], undo: g.undo.slice(0, -1) } : g);
+  const setStrokes = (change: (old: Stroke[]) => Stroke[]) => { lastEdit.current = 'marks'; setGrading(g => g && { ...g, dirty: true, strokes: change(g.strokes), undo: [...g.undo, g.strokes], redo: [] }); };
+  const undoStroke = () => setGrading(g => g && g.undo.length ? { ...g, dirty: true, strokes: g.undo[g.undo.length - 1], undo: g.undo.slice(0, -1), redo: [...g.redo, g.strokes] } : g);
+  const redoStroke = () => setGrading(g => g && g.redo.length ? { ...g, dirty: true, strokes: g.redo[g.redo.length - 1], redo: g.redo.slice(0, -1), undo: [...g.undo, g.strokes] } : g);
   // Writes <id>_marked.pdf for fully graded students whose PDF is missing or out of date.
   const refreshMarked = (cls: string) => attempt(async () => {
     const failed: string[] = [];
@@ -393,6 +405,7 @@ export default function App() {
   });
   const openMarked = () => attempt(async () => { await refreshMarked(className); await invoke('marked:open', course, assignment, className); });
   const setPoints = (id: string, v: string) => {
+    lastEdit.current = 'text';
     if (!/^\d*\.?\d*$/.test(v)) { note(['Points can only be numbers like 7 or 7.5.']); return; }
     setGrading(g => g && { ...g, dirty: true, points: { ...g.points, [id]: v } });
   };
@@ -449,11 +462,22 @@ export default function App() {
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
   const toLink = [...bulk].filter(c => !linkedNames.has(c)); const toUnlink = [...bulk].filter(c => linkedNames.has(c));
   const loadGrades = (c: string) => attempt(async () => setGrades(c ? await invoke('gradebook:read', c) : null));
-  const showView = (v: 'grading' | 'gradebook') => change(async () => { setView(v); if (v === 'gradebook') await loadGrades(course); else if (assignment) await refreshLinks(); });
-  const openScore = (s: OpenScore) => change(async () => {
-    setView('grading'); setAssignment(s.assignment); setClassName(s.className); setStudents([]); clearBulk();
-    await Promise.all([loadAssignment(course, s.assignment), loadClass(course, s.assignment, s.className)]); setToOpen(s);
+  // Every move between pages goes through here. `at` is set when moving along the trail instead of adding to it.
+  const visit = (s: Stop, at?: number) => change(async () => {
+    setTrail(t => at === undefined ? { stops: [...t.stops.slice(0, t.at + 1), s], at: t.at + 1 } : { ...t, at }); setView(s.view);
+    if (s.view === 'gradebook') {
+      const reload = view !== 'gradebook' || s.course !== course; if (s.course !== course) await showCourse(s.course);
+      setPlace(s.place); if (reload) await loadGrades(s.course);
+    } else if (s.score) {
+      if (s.course !== course) await showCourse(s.course);
+      setAssignment(s.score.assignment); setClassName(s.score.className); setStudents([]); clearBulk();
+      await Promise.all([loadAssignment(s.course, s.score.assignment), loadClass(s.course, s.score.assignment, s.score.className)]); setToOpen(s.score);
+    } else if (assignment) await refreshLinks();
   });
+  const stepTo = (by: 1 | -1) => { // skips pages of courses that were deleted or renamed
+    let i = trail.at + by; while (trail.stops[i] && trail.stops[i].course && !courses.includes(trail.stops[i].course)) i += by; return trail.stops[i] ? i : null;
+  };
+  const step = (by: 1 | -1) => { const i = stepTo(by); if (i !== null && !document.querySelector('dialog[open]')) void visit(trail.stops[i], i); };
   const setMissingRule = (names: string[], percent: number | null) => attempt(async () => { await invoke('course:set-missing', course, names, percent); setFormat(await invoke('course:format', course)); await loadGrades(course); });
   const editFormat = (n: string) => attempt(async () => setFormatFor({ course: n, isNew: false, format: await invoke('course:format', n), assignments: await invoke('assignment:list', n) }));
   const saveFormat = async (name: string, f: GradeFormat) => {
@@ -465,11 +489,31 @@ export default function App() {
     try { await invoke('assignment:create', course, sectionFor, section); } catch (e) { return errorText(e); }
     setSectionFor(''); void attempt(() => loadCourse(course)); return null;
   };
+  const shortcut = (e: KeyboardEvent) => {
+    if (document.querySelector('dialog[open]')) return;
+    const mod = e.metaKey || e.ctrlKey, field = e.target instanceof HTMLInputElement ? e.target : null;
+    if (mod && (e.key === '[' || e.key === ']') || e.altKey && !field && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); step(e.key === '[' || e.key === 'ArrowLeft' ? -1 : 1); return; }
+    const redo = mod && (e.key.toLowerCase() === 'z' && e.shiftKey || e.key === 'y'); if (!redo && !(mod && e.key.toLowerCase() === 'z') || view !== 'grading') return;
+    if (grading) {
+      if (field && lastEdit.current === 'text') return; // the text field undoes its own typing
+      e.preventDefault(); if (redo) redoStroke(); else undoStroke();
+    } else if (keyOpen && hasKeyPdf && !(field && (!field.closest('.key-table') || field.value !== field.defaultValue))) { // half-typed points undo themselves
+      e.preventDefault(); if (redo) stepKey(keyFuture.current, keyPast.current); else stepKey(keyPast.current, keyFuture.current);
+    }
+  };
+  const latest = useRef({ shortcut, step }); latest.current = { shortcut, step };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => latest.current.shortcut(e);
+    const mouse = (e: MouseEvent) => { if (e.button !== 3 && e.button !== 4) return; e.preventDefault(); if (e.type === 'mouseup') latest.current.step(e.button === 3 ? -1 : 1); }; // 3 and 4: the side buttons
+    window.addEventListener('keydown', key); window.addEventListener('mousedown', mouse); window.addEventListener('mouseup', mouse);
+    return () => { window.removeEventListener('keydown', key); window.removeEventListener('mousedown', mouse); window.removeEventListener('mouseup', mouse); };
+  }, []);
   const totalMax = questions.reduce((s, x) => s + (key.maxPoints[x.id] ?? 0), 0);
   const q = grading ? questions[grading.qIndex] : undefined;
   return <div className="app">
     <header><h1>GradingDesk</h1>
-      <span className="tools" role="tablist">{(['grading', 'gradebook'] as const).map(v => <button key={v} role="tab" aria-selected={v === view} className={v === view ? 'on' : ''} onClick={() => { if (v !== view) void showView(v); }}>{v === 'grading' ? 'Grading' : 'Gradebook'}</button>)}</span>
+      <span className="tools"><button aria-label="Back" title="Back (⌘[ or the mouse's back button)" disabled={stepTo(-1) === null} onClick={() => step(-1)}>←</button><button aria-label="Forward" title="Forward (⌘] or the mouse's forward button)" disabled={stepTo(1) === null} onClick={() => step(1)}>→</button></span>
+      <span className="tools" role="tablist">{(['grading', 'gradebook'] as const).map(v => <button key={v} role="tab" aria-selected={v === view} className={v === view ? 'on' : ''} onClick={() => { if (v !== view) void visit({ view: v, course, place }); }}>{v === 'grading' ? 'Grading' : 'Gradebook'}</button>)}</span>
       <span className="ws">Workspace: {ws.path}</span>
       <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button onClick={() => switchWorkspace('workspace:reset')}>Reset to default</button><button onClick={resetLayout}>Reset layout</button>
       <div className="recents"><button onClick={() => setRecentsOpen(o => !o)}>Recent ▾</button>
@@ -477,8 +521,8 @@ export default function App() {
     </header>
     {issues.length > 0 && <div className="banner issues"><ul>{issues.map(i => <li key={i}>{i}</li>)}</ul><button aria-label="Dismiss issues" onClick={() => setIssues([])}>✕</button></div>}
     {shared.length > 0 && <div className="banner issues"><ul>{shared.map(s => <li key={s.classes.join("/")}>Student ID(s) {s.ids.join(", ")} in more than one class: {s.classes.join(', ')}. A student can only be in one class per course, so delete the extra class or import a corrected list.</li>)}</ul></div>}
-    {view === 'gradebook' && <Gradebook data={grades ?? { assignments: [], students: [], problem: null, former: 0 }} course={grades ? course : ''} courses={courses} place={place} setPlace={setPlace}
-      onCourse={c => change(async () => { await showCourse(c); await loadGrades(c); })} onFormat={() => editFormat(course)} onOpen={openScore} onMissing={setMissingRule} />}
+    {view === 'gradebook' && <Gradebook data={grades ?? { assignments: [], students: [], problem: null, former: 0 }} course={grades ? course : ''} courses={courses} place={place} setPlace={p => visit({ view: 'gradebook', course, place: p })}
+      onCourse={c => visit({ view: 'gradebook', course: c, place: COURSE_LEVEL })} onFormat={() => editFormat(course)} onOpen={score => visit({ view: 'grading', course, place, score })} onMissing={setMissingRule} />}
     <div className={`grading-view ${view === 'grading' ? '' : 'hidden'}`}>
     <div className="navigator" ref={navRef} style={{ height: layout.navHeight }}>
       <Column title="Courses" createLabel="course" items={courses} selected={course} width={layout.colWidths[0]} colRef={colRef(0)}
@@ -539,7 +583,7 @@ export default function App() {
         <div className="grade-top">
           <div className="grade-title"><h3>{grading.recheck.includes(q.id) ? 'Rechecking' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
             {grading.recheck.length > 0 && <span className="badge warn">To recheck: {grading.recheck.join(', ')}</span>}
-            <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" disabled={!grading.undo.length} onClick={undoStroke}>Undo</button></span></div>
+            <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title="⌘Z, or ⇧⌘Z to redo" disabled={!grading.undo.length} onClick={undoStroke}>Undo</button></span></div>
           <form className="grade-bar" onSubmit={e => { e.preventDefault(); void confirmGrades(); }}>
             <label>{q.id} points (max {key.maxPoints[q.id] ?? 'not set'}) <input key={`${grading.className}/${grading.student.student_id}/${q.id}`} autoFocus onFocus={e => e.target.select()} inputMode="decimal" value={grading.points[q.id] ?? ''} onChange={e => setPoints(q.id, e.target.value)} /></label>
             <button type="submit" className="primary">Confirm &amp; save</button>
