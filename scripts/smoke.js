@@ -60,6 +60,7 @@ async function run(w) {
     await until(`document.querySelectorAll('.viewer canvas').length >= 2`, 'the student and key pages'); await wait(500);
     const shot = process.env.SMOKE_SHOT || path.join(os.tmpdir(), 'smoke.png'); fs.writeFileSync(shot, (await w.webContents.capturePage()).toPNG()); console.log('screenshot', shot);
   });
-  console.log('SMOKE PASSED'); app.exit(0);
+  // Quit for real: an app that lingers without a window would block the next launch.
+  setTimeout(() => fail('still running 10 seconds after quitting'), 10000); process.on('exit', code => { if (!code) console.log('ok quits\nSMOKE PASSED'); }); app.quit();
 }
 require('../dist-electron/src/main/main.js');

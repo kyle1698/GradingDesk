@@ -596,7 +596,7 @@ function setMenu() {
 // Two copies would overwrite each other's grades, so a second one hands over to the first and stops.
 const onlyCopy = app.requestSingleInstanceLock();
 if (!onlyCopy) app.exit(0);
-app.on('second-instance', () => { if (!mainWin || mainWin.isDestroyed()) return; if (mainWin.isMinimized()) mainWin.restore(); mainWin.focus(); });
+app.on('second-instance', () => { if (!mainWin || mainWin.isDestroyed()) { if (app.isReady()) createWindow(); return; } if (mainWin.isMinimized()) mainWin.restore(); mainWin.focus(); });
 app.whenReady().then(async () => {
   if (!onlyCopy) return;
   setMenu();
@@ -609,6 +609,6 @@ app.whenReady().then(async () => {
 });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-// Finish saves that are still running before quitting.
+// Finish saves that are still running before quitting. setImmediate: Electron ignores quit() while it's still handling this event.
 let settled = false;
-app.on('will-quit', e => { if (settled) return; e.preventDefault(); void queue.finally(() => { settled = true; app.quit(); }); });
+app.on('will-quit', e => { if (settled) return; e.preventDefault(); void queue.finally(() => setImmediate(() => { settled = true; app.quit(); })); });
