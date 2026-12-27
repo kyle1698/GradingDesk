@@ -18,7 +18,7 @@ export function curveProblem(c: Curve): string | null {
   return null;
 }
 export const describeCurve = (c: Curve): string => [
-  c.kind === 'topAdd' ? 'top score to 100% by adding' : c.kind === 'top' ? 'top score to 100% by multiplying' : `average to ${num(c.amount!)}%`,
+  c.kind === 'topAdd' ? 'Shift to 100%' : c.kind === 'top' ? 'Scale to 100%' : `Shift average to ${num(c.amount!)}%`,
   c.lump && 'all classes lumped', c.over100 && c.kind === 'average' && 'can pass 100%',
 ].filter(Boolean).join(', ');
 

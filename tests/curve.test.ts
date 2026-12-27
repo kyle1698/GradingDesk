@@ -30,7 +30,7 @@ describe('curves', () => {
   });
   it('says what is wrong, and describes itself', () => {
     expect(curveProblem({ kind: 'average' })).toMatch(/average to reach/); expect(curveProblem({ kind: 'average', amount: 0 })).toMatch(/above 0/); expect(curveProblem({ kind: 'topAdd' })).toBeNull();
-    expect(describeCurve({ kind: 'average', amount: 75, lump: true, over100: true })).toBe('average to 75%, all classes lumped, can pass 100%'); expect(describeCurve({ kind: 'topAdd' })).toBe('top score to 100% by adding');
+    expect(describeCurve({ kind: 'average', amount: 75, lump: true, over100: true })).toBe('Shift average to 75%, all classes lumped, can pass 100%'); expect(describeCurve({ kind: 'topAdd' })).toBe('Shift to 100%');
   });
   it('reaches final grades without changing scores; missing work is not curved', () => {
     const q = [{ id: 'q1', page: 1, region: { x: 0, y: 0, width: 0.5, height: 0.5 } }], key = { maxPoints: { q1: 20 } }, kids = [{ student_id: '01', name: 'Ann' }, { student_id: '02', name: 'Bob' }, { student_id: '03', name: 'Cat' }], book = emptyBook();

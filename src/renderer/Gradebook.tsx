@@ -1,7 +1,8 @@
 // The gradebook view: a whole course, one assignment, or one student. View only; points are changed in the grading view.
 import { type ReactNode } from 'react';
 import { mean, percentOf, type AssignmentInfo, type GradebookView, type Score, type StudentGrades } from '../core/finalGrades';
-import { describeCurve, type Curve } from '../core/curve';
+import type { Curve } from '../core/curve';
+import { CurveBadge } from './CurveFields';
 import { CurvePage } from './CurvePage';
 
 export type Place = { cls: string; assignment: string; student: string; chart: boolean }; // blank: all classes / no assignment or student opened. chart: distribution instead of the table
@@ -43,20 +44,19 @@ type Shared = { students: StudentGrades[]; open: (s: StudentGrades, a: Assignmen
 function CoursePage({ data, students, open, nameCell, onAssignment }: Shared & { data: GradebookView; onAssignment: (a: string) => void }) {
   if (!data.students.length) return <p>No students yet. Add a class and import its list in the grading view.</p>;
   return <div className="sheet"><table>
-    <thead><tr><th>Class</th><th className="name">Student</th>{data.assignments.map(a => <th key={a.name}><button className="link" onClick={() => onAssignment(a.name)}>{a.name}</button><small>{[a.section, a.max === null ? 'key not finished' : `${num(a.max)} points`].filter(Boolean).join(' · ')}</small><CurveTag curve={a.curve} /></th>)}<th>Final<CurveTag curve={data.finalCurve} label="Course curve" /></th></tr></thead>
+    <thead><tr><th>Class</th><th className="name">Student</th>{data.assignments.map(a => <th key={a.name}><button className="link" onClick={() => onAssignment(a.name)}>{a.name}</button><small>{[a.section, a.max === null ? 'key not finished' : `${num(a.max)} points`].filter(Boolean).join(' · ')}</small>{a.curve && <small><CurveBadge curve={a.curve} /></small>}</th>)}<th>Final{data.finalCurve && <small><CurveBadge curve={data.finalCurve} /></small>}</th></tr></thead>
     <tbody>{students.map(s => <tr key={idOf(s)}>{nameCell(s)}{data.assignments.map(a => <td key={a.name}><ScoreCell score={s.scores[a.name]} a={a} onClick={() => open(s, a)} /></td>)}<td><b>{pct(s.final)}</b>{curvedFinal(s) && <small> was {pct(s.uncurved)}</small>}</td></tr>)}</tbody>
     <tfoot><tr><td /><th scope="row">Average</th>{data.assignments.map(a => <td key={a.name}>{pct(mean(finished(students, a).map(s => percentOf(s.scores[a.name].earned, a.max!)).filter(p => p !== null)))}{a.curve && finished(students, a).length > 0 && <small> curved {pct(mean(finished(students, a).map(s => s.scores[a.name].curved ?? percentOf(s.scores[a.name].earned, a.max!)).filter(p => p !== null)))}</small>}</td>)}<td><b>{pct(mean(students.map(s => s.final).filter(f => f !== null)))}</b></td></tr></tfoot>
   </table></div>;
 }
 const curvedFinal = (s: StudentGrades) => s.final !== null && num(s.final) !== num(s.uncurved!);
-const CurveTag = ({ curve, label = 'Curve' }: { curve: Curve | null; label?: string }) => curve && <small title={describeCurve(curve)}>{label}: {describeCurve({ kind: curve.kind, amount: curve.amount })}</small>;
 // Averages use only finished work that was handed in, whatever missing work counts as.
 const finished = (students: StudentGrades[], a: AssignmentInfo) => students.filter(s => s.scores[a.name].status === 'Graded');
 
 function AssignmentPage({ a, students, open, nameCell }: Shared & { a: AssignmentInfo }) {
   const done = finished(students, a), average = (value: (s: StudentGrades) => number) => mean(done.map(value));
   const total = average(s => s.scores[a.name].earned);
-  return <><h2>{a.name} <small>{a.section}</small></h2>{(a.curve || a.missingAs !== null) && <p className="muted">{[a.curve && `Curve: ${describeCurve(a.curve)}`, a.missingAs !== null && `Missing work counts as ${pct(a.missingAs)}`].filter(Boolean).join(' · ')}</p>}<div className="sheet"><table>
+  return <><h2>{a.name} <small>{a.section}</small></h2>{(a.curve || a.missingAs !== null) && <p className="muted">{a.curve && <CurveBadge curve={a.curve} />} {a.missingAs !== null && `Missing work counts as ${pct(a.missingAs)}`}</p>}<div className="sheet"><table>
     <thead><tr><th>Class</th><th className="name">Student</th><th>Score</th>{a.questions.map(q => <th key={q.id}>{q.id}<small>{q.max === null ? 'no points set' : `of ${num(q.max)}`}</small></th>)}</tr></thead>
     <tbody>{students.map(s => { const score = s.scores[a.name]; return <tr key={idOf(s)}>{nameCell(s)}<td><ScoreCell score={score} a={a} onClick={() => open(s, a)} /></td>
       {a.questions.map(q => <td key={q.id}>{score.points[q.id] && <button className={`link ${score.recheck.includes(q.id) ? 'warn' : ''}`} title={score.recheck.includes(q.id) ? 'Needs a recheck' : undefined} onClick={() => open(s, a, q.id)}>{score.points[q.id]}</button>}</td>)}</tr>; })}</tbody>

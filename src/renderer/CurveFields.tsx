@@ -1,5 +1,5 @@
 // The controls for one curve, shared by Grade settings and the distribution page.
-import { curveProblem, type Curve, type CurveKind } from '../core/curve';
+import { curveProblem, describeCurve, type Curve, type CurveKind } from '../core/curve';
 import { parsePoints } from '../core/gradebook';
 
 export type CurveDraft = { kind: CurveKind | ''; amount: string; lump: boolean; over100: boolean };
@@ -7,6 +7,10 @@ export const toDraft = (c?: Curve | null): CurveDraft => ({ kind: c?.kind ?? '',
 // Null for no curve. A half-typed amount comes back as NaN, which curveProblem() explains.
 export const toCurve = (d: CurveDraft): Curve | null => d.kind ? { kind: d.kind, ...(d.kind === 'average' && { amount: parsePoints(d.amount.trim()) ?? NaN }), ...(d.lump && { lump: true }), ...(d.kind === 'average' && d.over100 && { over100: true }) } : null;
 export const draftProblem = (d: CurveDraft): string | null => { const c = toCurve(d); return c && curveProblem(c); };
+
+// Each kind has its own color (the curve-* classes), used for its badge and for its bars in the charts.
+export const badgeText = (c: Curve) => describeCurve({ kind: c.kind, amount: c.amount });
+export const CurveBadge = ({ curve }: { curve: Curve }) => <span className={`curve-badge curve-${curve.kind}`} title={`Curve: ${describeCurve(curve)}`}>{badgeText(curve)}</span>;
 
 export function CurveFields({ value, onChange, suffix = '', canLump = true }: { value: CurveDraft; onChange: (d: CurveDraft) => void; suffix?: string; canLump?: boolean }) { // suffix: tells the controls apart when there are several, like " for hw1"
   const set = (change: Partial<CurveDraft>) => onChange({ ...value, ...change });
