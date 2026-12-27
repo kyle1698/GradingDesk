@@ -1,0 +1,20 @@
+An early test version of GradingDesk, an offline app for grading by hand: each student's answer next to the key. Please try it and tell us what's confusing, missing or broken.
+
+**Use made-up students, or keep your own copy of any real grades.** This version is new.
+
+## Install
+
+**Windows:** download `…-windows-setup.exe` and open it. If you see "Windows protected your PC", click *More info*, then *Run anyway*.
+
+**Mac:** download `…-mac-arm64.dmg` (Apple chip: M1 or newer) or `…-mac-x64.dmg` (Intel). Not sure? Apple menu > *About This Mac*. Open it and drag GradingDesk to Applications. The first time you open it, macOS blocks it:
+1. Close the message.
+2. Go to *System Settings > Privacy & Security* and scroll down to *Security*.
+3. Click *Open Anyway* next to GradingDesk.
+
+The warnings appear because this test version isn't signed with a paid certificate yet. A school-managed computer may not allow it at all.
+
+## Report a problem
+
+In the app: *Help > Report a problem on GitHub*. You need a free GitHub account. Reports are public, so leave out student names, work and grades, and screenshots that show them. The app itself never sends anything.
+
+How to use it: see the [README](https://github.com/kyle1698/gradingApp#use).

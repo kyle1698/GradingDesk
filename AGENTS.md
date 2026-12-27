@@ -75,11 +75,21 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 - **Fast/responsive is a top priority** — no hangs or large load times. `PdfCache` (`src/renderer/pdf.ts`) keeps the key and the current student only; rendered pages are ~12 MB each, so `drop()` the rest. PDFs cross IPC as bytes, not base64.
 - **Stable**: call the main process only through `invoke()` in `App.tsx`, and wrap UI actions in `attempt()` (shows errors) or `change()` (also saves/asks about unsaved work first; use it for anything that leaves or replaces the current view). Loads that can overlap take a number and drop outdated results. Validate names/existence/duplicates in main handlers.
 
+## Releases
+
+- Raise `version` in `package.json`, push, then run the **Installers** workflow from GitHub's Actions tab. It tests, builds, installs and starts the app on real Windows and Mac machines, then makes a *draft* release; the user publishes it. Notes for testers: `.github/release-notes.md`.
+- Unsigned for now. Mac builds are ad-hoc signed (`identity: '-'`) so macOS offers *Open Anyway* instead of calling the app damaged.
+- Installers go in `release/`. Only `pdf-lib` is a real dependency; everything the renderer uses is bundled by Vite, so it belongs in `devDependencies`.
+- `overrides` in `package.json` forces newer `tar`, `minimatch` and `semver` than electron-builder asks for, because its versions have known security issues. Drop them once `npm audit` is clean without them.
+- Windows: a file open in another program can't be replaced. Use `rename()` in `main.ts` (retries briefly), never `fs.rename`; `handle()` turns the failure into `lockedMessage()`.
+- Closing: the page blocks unloading while work is unsaved, and `will-prevent-unload` in `main.ts` asks. Only one copy of the app runs at a time.
+
 ## Verify
 
 ```sh
 npm test        # core tests
 npm run build   # tsc + vite
+npm run smoke   # a whole grading session with made-up students, no visible window on Mac
 npm start       # launch (downloads Electron the first time)
 ```
 

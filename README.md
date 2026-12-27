@@ -2,7 +2,11 @@
 
 **D**igital **E**valuation with **S**ide-by-side **K**eys. Offline desktop app for grading by hand: each student answer appears next to the key, and you type the points. No auto grading, no network, no telemetry.
 
-## Install and run
+## Install
+
+Download the installer for Windows or Mac from [Releases](https://github.com/kyle1698/gradingApp/releases), and follow the steps there to get past the "unknown developer" warning. Found a problem? Use *Help > Report a problem on GitHub*.
+
+## Run from source
 
 ```sh
 npm install
@@ -37,5 +41,6 @@ Grades are in `<workspace>/<course>/gradebook.csv`: each question's points, plus
 ```sh
 npm test
 npm run build
-npm run dist    # installers
+npm run smoke   # a whole grading session with made-up students
+npm run dist    # installers for this system, in release/
 ```

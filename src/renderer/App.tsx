@@ -39,6 +39,7 @@ async function invoke(channel: string, ...args: unknown[]): Promise<any> {
   if (!api?.invoke) throw new Error('preload not loaded — rebuild and restart with `npm start`');
   return api.invoke(channel, ...args);
 }
+const MAC = navigator.platform.startsWith('Mac'), MOD = MAC ? '⌘' : 'Ctrl+';
 const errorText = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
 const WHOLE: Region = { x: 0, y: 0, width: 1, height: 1 };
 const grow = (r: Region, m: number): Region => ({ x: r.x - m, y: r.y - m, width: r.width + 2 * m, height: r.height + 2 * m });
@@ -506,18 +507,20 @@ export default function App() {
       e.preventDefault(); if (redo) stepKey(keyFuture.current, keyPast.current); else stepKey(keyPast.current, keyFuture.current);
     }
   };
-  const latest = useRef({ shortcut, step }); latest.current = { shortcut, step };
+  const leaving = (e: BeforeUnloadEvent) => { void flushSave(); if (grading?.dirty || heldRef.current) e.preventDefault(); }; // the main process then asks
+  const latest = useRef({ shortcut, step, leaving }); latest.current = { shortcut, step, leaving };
   useEffect(() => {
     const key = (e: KeyboardEvent) => latest.current.shortcut(e);
     const mouse = (e: MouseEvent) => { if (e.button !== 3 && e.button !== 4) return; e.preventDefault(); if (e.type === 'mouseup') latest.current.step(e.button === 3 ? -1 : 1); }; // 3 and 4: the side buttons
-    window.addEventListener('keydown', key); window.addEventListener('mousedown', mouse); window.addEventListener('mouseup', mouse);
-    return () => { window.removeEventListener('keydown', key); window.removeEventListener('mousedown', mouse); window.removeEventListener('mouseup', mouse); };
+    const leave = (e: BeforeUnloadEvent) => latest.current.leaving(e);
+    window.addEventListener('beforeunload', leave); window.addEventListener('keydown', key); window.addEventListener('mousedown', mouse); window.addEventListener('mouseup', mouse);
+    return () => { window.removeEventListener('beforeunload', leave); window.removeEventListener('keydown', key); window.removeEventListener('mousedown', mouse); window.removeEventListener('mouseup', mouse); };
   }, []);
   const totalMax = questions.reduce((s, x) => s + (key.maxPoints[x.id] ?? 0), 0);
   const q = grading ? questions[grading.qIndex] : undefined;
   return <div className="app">
     <header><h1>GradingDesk</h1>
-      <span className="tools"><button aria-label="Back" title="Back (⌘[ or the mouse's back button)" disabled={stepTo(-1) === null} onClick={() => step(-1)}>←</button><button aria-label="Forward" title="Forward (⌘] or the mouse's forward button)" disabled={stepTo(1) === null} onClick={() => step(1)}>→</button></span>
+      <span className="tools"><button aria-label="Back" title={`Back (${MOD}[ or the mouse's back button)`} disabled={stepTo(-1) === null} onClick={() => step(-1)}>←</button><button aria-label="Forward" title={`Forward (${MOD}] or the mouse's forward button)`} disabled={stepTo(1) === null} onClick={() => step(1)}>→</button></span>
       <span className="tools" role="tablist">{(['grading', 'gradebook'] as const).map(v => <button key={v} role="tab" aria-selected={v === view} className={v === view ? 'on' : ''} onClick={() => { if (v !== view) void visit({ view: v, course, place }); }}>{v === 'grading' ? 'Grading' : 'Gradebook'}</button>)}</span>
       <span className="ws">Workspace: {ws.path}</span>
       <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button onClick={() => switchWorkspace('workspace:reset')}>Reset to default</button><button onClick={resetLayout}>Reset layout</button>
@@ -589,7 +592,7 @@ export default function App() {
         <div className="grade-top">
           <div className="grade-title"><h3>{grading.recheck.includes(q.id) ? 'Rechecking' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
             {grading.recheck.length > 0 && <span className="badge warn">To recheck: {grading.recheck.join(', ')}</span>}
-            <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title="⌘Z, or ⇧⌘Z to redo" disabled={!grading.undo.length} onClick={undoStroke}>Undo</button>
+            <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title={`${MOD}Z, or ${MAC ? '⇧⌘' : 'Ctrl+Shift+'}Z to redo`} disabled={!grading.undo.length} onClick={undoStroke}>Undo</button>
               <button type="button" className={fullPages ? 'on' : ''} aria-pressed={fullPages} title={grading.pageMismatch ? "Always on here: the page count differs from the key" : 'Show whole pages instead of just this question'} disabled={grading.pageMismatch} onClick={() => showQuestion(grading, grading.qIndex, !grading.showFull)}>Full pages</button></span></div>
           <form className="grade-bar" onSubmit={e => { e.preventDefault(); void confirmGrades(); }}>
             <label>{q.id} points (max {key.maxPoints[q.id] ?? 'not set'}) <input key={`${grading.className}/${grading.student.student_id}/${q.id}`} autoFocus onFocus={e => e.target.select()} inputMode="decimal" value={grading.points[q.id] ?? ''} onChange={e => setPoints(q.id, e.target.value)} /></label>

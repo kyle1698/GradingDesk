@@ -2,7 +2,7 @@
 // Assumes gradebook.csv columns always match assignments/*/key.json, so anything that
 // changes one must change the other in the same handler.
 import { createHash } from 'crypto';
-import { app, BrowserWindow, dialog, ipcMain, screen, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
 import { constants, existsSync, readFileSync, renameSync, writeFileSync, promises as fs } from 'fs';
 import path from 'path';
 import { validateName } from '../core/names';
@@ -18,6 +18,7 @@ import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
 import { setCurve, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
 import { questionsWithoutPoints } from '../core/regions';
+import { isLocked, lockedMessage, reportUrl } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
 
@@ -35,16 +36,25 @@ const gbFile = (course: string) => path.join(root(), course, 'gradebook.csv');
 async function ifMissing<T>(work: Promise<T>, fallback: T): Promise<T> {
   try { return await work; } catch (e: any) { if (e?.code === 'ENOENT') return fallback; throw e; }
 }
+// On Windows, antivirus and sync apps briefly hold files that were just written, so give them a moment before giving up.
+async function rename(from: string, to: string) {
+  for (let tries = process.platform === 'win32' ? 10 : 0; ; tries--) {
+    try { return await fs.rename(from, to); } catch (e) { if (!tries || !isLocked(e)) throw e; await new Promise(r => setTimeout(r, 100)); }
+  }
+}
+async function replaceWith(tmp: string, file: string) {
+  try { await rename(tmp, file); } catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; } // a leftover temp file matters less than the error itself
+}
 async function atomicWrite(file: string, data: string | Uint8Array) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  await fs.writeFile(tmp, data); await fs.rename(tmp, file);
+  await fs.writeFile(tmp, data); await replaceWith(tmp, file);
 }
 async function atomicCopy(src: string, dest: string) {
   if (path.resolve(src) === path.resolve(dest)) return;
   await fs.mkdir(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp-${process.pid}`;
-  await fs.copyFile(src, tmp); await fs.rename(tmp, dest);
+  await fs.copyFile(src, tmp); await replaceWith(tmp, dest);
 }
 const listDir = async (dir: string) => (await ifMissing(fs.readdir(dir, { withFileTypes: true }), [])).filter(d => d.isFile()).map(d => d.name);
 const listDirs = async (dir: string) => (await ifMissing(fs.readdir(dir, { withFileTypes: true }), [])).filter(d => d.isDirectory()).map(d => d.name);
@@ -59,7 +69,7 @@ async function loadSettings(): Promise<Settings> {
   try { return JSON.parse(text); }
   catch {
     // Settings only hold the last workspace and recents, so start fresh, but say so and keep the bad file.
-    await fs.rename(settingsFile(), `${settingsFile()}.damaged`);
+    await rename(settingsFile(), `${settingsFile()}.damaged`);
     dialog.showErrorBox('GradingDesk settings were damaged', `Your recent workspaces list was reset. The old file was kept as ${settingsFile()}.damaged. No courses or grades were changed.`);
     return {};
   }
@@ -156,7 +166,7 @@ async function assertOneClassEach(course: string, className: string, entries: Ma
 let queue: Promise<unknown> = Promise.resolve();
 function handle(channel: string, fn: (...args: any[]) => Promise<unknown>) {
   ipcMain.handle(channel, (_e: IpcMainInvokeEvent, ...args: any[]) => {
-    const run = queue.then(() => fn(...args));
+    const run = queue.then(() => fn(...args)).catch(e => { throw isLocked(e) ? new Error(lockedMessage(e)) : e; });
     queue = run.catch(() => {}); // the caller gets the error from `run`; this only keeps the queue moving
     return run;
   });
@@ -215,11 +225,11 @@ handle('course:set-format', async (course: string, format: GradeFormat) => {
 });
 handle('course:rename', async (course: string, newName: string) => {
   assertName(newName); await assertUniqueDir(root(), newName, 'Course');
-  await fs.rename(courseDir(course), courseDir(newName));
+  await rename(courseDir(course), courseDir(newName));
 });
 handle('course:delete', async (course: string) => {
   const dest = trashPath(root(), course, new Date().toISOString());
-  await fs.mkdir(path.dirname(dest), { recursive: true }); await fs.rename(courseDir(course), dest);
+  await fs.mkdir(path.dirname(dest), { recursive: true }); await rename(courseDir(course), dest);
 });
 
 // Assignments
@@ -241,17 +251,17 @@ handle('assignment:read', async (course: string, assignment: string) => {
 handle('assignment:rename', async (course: string, assignment: string, newName: string) => {
   assertName(newName); await assertUniqueDir(path.join(courseDir(course), 'assignments'), newName, 'Assignment');
   const book = renameAssignment(await loadBook(course), assignment, newName), format = await readFormat(course), rule = format?.assignments[assignment];
-  await fs.rename(assignmentDir(course, assignment), assignmentDir(course, newName));
+  await rename(assignmentDir(course, assignment), assignmentDir(course, newName));
   try {
     if (format && rule) await saveFormat(course, withAssignment(withoutAssignment(format, assignment), newName, rule.section, rule));
     await saveBook(course, book);
-  } catch (e) { await fs.rename(assignmentDir(course, newName), assignmentDir(course, assignment)); if (format) await saveFormat(course, format); throw e; }
+  } catch (e) { await rename(assignmentDir(course, newName), assignmentDir(course, assignment)); if (format) await saveFormat(course, format); throw e; }
 });
 handle('assignment:delete', async (course: string, assignment: string) => {
   const { book, segment } = removeAssignment(await loadBook(course), assignment), format = await readFormat(course);
   const dest = trashPath(root(), assignment, new Date().toISOString());
   await atomicWrite(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment, rule: format?.assignments[assignment] }, null, 2));
-  await fs.rename(assignmentDir(course, assignment), path.join(dest, 'folder'));
+  await rename(assignmentDir(course, assignment), path.join(dest, 'folder'));
   await saveBook(course, book); if (format) await saveFormat(course, withoutAssignment(format, assignment));
 });
 handle('assignment:linked', async (course: string, assignment: string) => {
@@ -282,7 +292,7 @@ handle('assignment:unlink', async (course: string, assignment: string, className
   const dir = path.join(assignmentDir(course, assignment), className);
   const dest = trashPath(root(), `${assignment}-${className}`, new Date().toISOString());
   if (grades.length) await atomicWrite(path.join(dest, 'removed-grades.json'), JSON.stringify({ course, assignment, className, grades }, null, 2));
-  if (existsSync(dir)) { await fs.mkdir(dest, { recursive: true }); await fs.rename(dir, path.join(dest, 'pdfs')); }
+  if (existsSync(dir)) { await fs.mkdir(dest, { recursive: true }); await rename(dir, path.join(dest, 'pdfs')); }
   await saveBook(course, book);
 });
 
@@ -331,7 +341,7 @@ handle('class:rename', async (course: string, oldName: string, newName: string) 
   const targets = classRenameTargets(await listDirs(path.join(courseDir(course), 'assignments')), oldName, newName);
   const collisions = findCollisions(targets, new Set(targets.map(t => t.to).filter(to => existsSync(path.join(courseDir(course), to)))));
   if (collisions.length) throw new Error(`Rename target already exists: ${collisions[0]}`);
-  for (const t of targets) { const from = path.join(courseDir(course), t.from); if (existsSync(from)) await fs.rename(from, path.join(courseDir(course), t.to)); }
+  for (const t of targets) { const from = path.join(courseDir(course), t.from); if (existsSync(from)) await rename(from, path.join(courseDir(course), t.to)); }
   for (const r of book.rows) if (r.class === oldName) r.class = newName;
   await saveBook(course, book);
 });
@@ -339,10 +349,10 @@ handle('class:delete', async (course: string, className: string) => {
   const { book, rows } = extractClassRows(await loadBook(course), className);
   const dest = trashPath(root(), className, new Date().toISOString());
   await atomicWrite(path.join(dest, 'gradebook-rows.json'), JSON.stringify({ course, className, rows }, null, 2));
-  if (existsSync(manifestFile(course, className))) await fs.rename(manifestFile(course, className), path.join(dest, 'manifest.csv'));
+  if (existsSync(manifestFile(course, className))) await rename(manifestFile(course, className), path.join(dest, 'manifest.csv'));
   for (const a of await listDirs(path.join(courseDir(course), 'assignments'))) {
     const folder = path.join(assignmentDir(course, a), className);
-    if (existsSync(folder)) await fs.rename(folder, path.join(dest, a));
+    if (existsSync(folder)) await rename(folder, path.join(dest, a));
   }
   await saveBook(course, book);
 });
@@ -424,9 +434,9 @@ handle('submissions:import', async (course: string, assignment: string, subs: Su
       assertName(s.student_id); const dir = path.join(assignmentDir(course, assignment), s.className); await assertDir(dir, 'Linked class folder');
       const old = await submissionFile(course, assignment, s.className, s.student_id);
       if (old) {
-        await fs.mkdir(path.join(trash, s.className), { recursive: true }); await fs.rename(old, path.join(trash, s.className, path.basename(old)));
+        await fs.mkdir(path.join(trash, s.className), { recursive: true }); await rename(old, path.join(trash, s.className, path.basename(old)));
         // Marks belong to the old pages, so they go with them.
-        for (const f of [marksFile(course, assignment, s.className, s.student_id), markedFile(course, assignment, s.className, s.student_id)]) if (existsSync(f)) await fs.rename(f, path.join(trash, s.className, `${path.basename(f, path.extname(f))}${f.endsWith('.json') ? '-marks' : ''}${path.extname(f)}`));
+        for (const f of [marksFile(course, assignment, s.className, s.student_id), markedFile(course, assignment, s.className, s.student_id)]) if (existsSync(f)) await rename(f, path.join(trash, s.className, `${path.basename(f, path.extname(f))}${f.endsWith('.json') ? '-marks' : ''}${path.extname(f)}`));
         const seg = book.rows.find(r => r.class === s.className && r.student_id === s.student_id)?.segments[assignment];
         if (seg) recheckAll(seg, book.defs[assignment].questions); // graded from the old PDF
       }
@@ -514,7 +524,7 @@ handle('trash:restore', async (entry: string) => {
     const book = await loadBook(meta.course);
     book.defs[meta.assignment] = (await readKey(path.join(src, 'folder'))) ?? { questions: [], key: { maxPoints: {} } };
     restoreAssignment(book, meta.segment);
-    await fs.rename(path.join(src, 'folder'), dest); await saveBook(meta.course, book);
+    await rename(path.join(src, 'folder'), dest); await saveBook(meta.course, book);
     const format = await readFormat(meta.course); // if its section is gone, the course asks for one
     if (format && (format.sections.length === 1 || format.sections.some(s => s.name === meta.rule?.section))) await saveFormat(meta.course, withAssignment(format, meta.assignment, meta.rule?.section, meta.rule));
     await fs.rm(src, { recursive: true }); return meta.assignment;
@@ -527,15 +537,15 @@ handle('trash:restore', async (entry: string) => {
     const book = restoreClassRows(await loadBook(meta.course), meta.rows);
     const folders = (await listDirs(src)).map(a => ({ from: path.join(src, a), to: path.join(assignmentDir(meta.course, a), meta.className), assignment: a }));
     for (const f of folders) await assertDir(assignmentDir(meta.course, f.assignment), `Cannot restore class: assignment '${f.assignment}'`); // recreating it would add a folder with no gradebook columns
-    for (const f of folders) await fs.rename(f.from, f.to);
-    if (existsSync(path.join(src, 'manifest.csv'))) await fs.rename(path.join(src, 'manifest.csv'), manifest);
+    for (const f of folders) await rename(f.from, f.to);
+    if (existsSync(path.join(src, 'manifest.csv'))) await rename(path.join(src, 'manifest.csv'), manifest);
     await saveBook(meta.course, book);
     await fs.rm(src, { recursive: true }); return meta.className;
   }
   if (!existsSync(path.join(src, 'manifests'))) throw new Error(`${entry} can't be restored automatically. Copy its files back by hand from ${src}.`);
   const name = entry.replace(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-/, '');
   await assertUniqueDir(root(), name, 'Course');
-  await fs.rename(src, courseDir(name)); return name;
+  await rename(src, courseDir(name)); return name;
 });
 
 // Window size and position, kept apart from settings.json so the two never overwrite each other.
@@ -564,6 +574,10 @@ function createWindow() {
   mainWin = w;
   if (state?.maximized) w.maximize();
   rememberWindow(w);
+  w.webContents.on('will-prevent-unload', e => { // the page has unsaved work; preventDefault() here means leave anyway
+    const choice = dialog.showMessageBoxSync(w, { type: 'warning', buttons: ['Keep working', 'Discard changes'], defaultId: 0, cancelId: 0, message: "Your latest changes aren't saved.", detail: 'Go back and save them, or discard them.' });
+    if (choice === 1) e.preventDefault();
+  });
   if (process.env.VITE_DEV_SERVER_URL) w.loadURL(process.env.VITE_DEV_SERVER_URL); else w.loadFile(path.join(__dirname, '../../../dist/index.html'));
   const shot = process.env.GRADINGDESK_SCREENSHOT;
   if (shot) w.webContents.on('did-finish-load', async () => {
@@ -572,7 +586,20 @@ function createWindow() {
     app.quit();
   });
 }
+function setMenu() {
+  const system = `${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform} ${process.getSystemVersion()} (${process.arch})`;
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []), { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+    { role: 'help', submenu: [{ label: 'Report a problem on GitHub…', click: () => void shell.openExternal(reportUrl(app.getVersion(), system)) }, { type: 'separator' }, { label: `Version ${app.getVersion()}`, enabled: false }] },
+  ]));
+}
+// Two copies would overwrite each other's grades, so a second one hands over to the first and stops.
+const onlyCopy = app.requestSingleInstanceLock();
+if (!onlyCopy) app.exit(0);
+app.on('second-instance', () => { if (!mainWin || mainWin.isDestroyed()) return; if (mainWin.isMinimized()) mainWin.restore(); mainWin.focus(); });
 app.whenReady().then(async () => {
+  if (!onlyCopy) return;
+  setMenu();
   if (!app.isPackaged) app.dock?.setIcon(iconFile()); // `npm start` runs inside Electron's own app, which has Electron's icon
   const s = await loadSettings();
   if (s.workspace && existsSync(s.workspace)) currentRoot = s.workspace;
@@ -582,3 +609,6 @@ app.whenReady().then(async () => {
 });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+// Finish saves that are still running before quitting.
+let settled = false;
+app.on('will-quit', e => { if (settled) return; e.preventDefault(); void queue.finally(() => { settled = true; app.quit(); }); });

@@ -1,0 +1,58 @@
+# Builds the installers, tries them on real Windows and Mac machines, and puts them in a draft release.
+# Start it from the Actions tab: Installers > Run workflow. The version comes from package.json.
+name: Installers
+on: workflow_dispatch
+permissions: { contents: read }
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix: { include: [{ os: macos-latest, target: --mac }, { os: windows-latest, target: --win }] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm test
+      - run: npm run build
+      - run: npm run smoke
+        env: { SMOKE_SHOT: "${{ github.workspace }}/smoke-${{ matrix.os }}.png" }
+      - run: npx electron-builder ${{ matrix.target }} --publish never
+      - name: Install and start it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process (Get-Item release/*-setup.exe).FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter GradingDesk.exe | Select-Object -First 1
+          if (!$exe) { throw 'GradingDesk.exe was not installed' }
+          $env:GRADINGDESK_SCREENSHOT = "$pwd/installed-windows.png"
+          $p = Start-Process $exe.FullName -PassThru
+          if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'The installed app did not start' }
+          if (!(Test-Path installed-windows.png)) { throw 'The installed app showed no window' }
+      - name: Check signatures and start it (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          for app in release/mac*/GradingDesk.app; do codesign --verify --deep --strict "$app"; done
+          GRADINGDESK_SCREENSHOT="$PWD/installed-mac.png" perl -e 'alarm 60; exec @ARGV' release/mac-arm64/GradingDesk.app/Contents/MacOS/GradingDesk
+          test -s installed-mac.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "installers-${{ matrix.os }}", path: "release/*.dmg\nrelease/*.exe\n*.png", if-no-files-found: error }
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: files, merge-multiple: true }
+      - run: |
+          tag="v$(node -p "require('./package.json').version")"
+          state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = false ]; then echo "::error::$tag is already published. Raise the version in package.json first."; exit 1; fi
+          if [ "$state" = true ]; then gh release delete "$tag" --yes; fi
+          gh release create "$tag" files/*.dmg files/*.exe --draft --prerelease --target "$GITHUB_SHA" --title "GradingDesk ${tag#v}" --notes-file .github/release-notes.md

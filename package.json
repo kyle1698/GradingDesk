@@ -1,21 +1,22 @@
 {
   "name": "gradingdesk",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "GradingDesk: offline manual grading app",
   "main": "dist-electron/src/main/main.js",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json && vite build",
+    "build": "node -e \"fs.rmSync('dist-electron',{recursive:true,force:true})\" && tsc -p tsconfig.json && vite build",
     "test": "vitest run",
     "start": "electron .",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder --publish never",
+    "smoke": "electron scripts/smoke.js"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kyle1698/gradingApp.git"
   },
   "keywords": [],
-  "author": "",
+  "author": "GradingDesk",
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
@@ -23,10 +24,7 @@
   },
   "homepage": "https://github.com/kyle1698/gradingApp#readme",
   "dependencies": {
-    "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^4.10.38",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "pdf-lib": "^1.17.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -34,31 +32,60 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.7.0",
     "electron": "^45.8.2",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "^26.18.1",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",
-    "vitest": "^3.2.7"
+    "vitest": "^5.1.2"
   },
   "build": {
     "appId": "com.gradingdesk.app",
     "productName": "GradingDesk",
+    "directories": {
+      "output": "release"
+    },
     "files": [
       "dist/**",
-      "dist-electron/**",
+      "dist-electron/src/main/**",
+      "dist-electron/src/core/**",
       "build/icon.png",
       "package.json"
     ],
     "mac": {
-      "target": "dmg"
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.education",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "GradingDesk-${version}-mac-${arch}.${ext}"
     },
     "win": {
-      "target": "nsis"
-    },
-    "linux": {
-      "target": "AppImage"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "GradingDesk-${version}-windows-setup.${ext}"
     }
   },
   "allowScripts": {
     "esbuild@0.25.12": true
+  },
+  "overrides": {
+    "tar": "^8.2.2",
+    "minimatch": "^11.0.28",
+    "semver": "^7.8.6"
   }
 }
