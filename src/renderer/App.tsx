@@ -59,7 +59,7 @@ export default function App() {
   const [issues, setIssues] = useState<string[]>([]);
   const { layout, navRef, colRef, reset: resetLayout, dragHeight, dragColumn } = useLayout();
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
-  const [tool, setTool] = useState<Tool>('move'); const [markedCount, setMarkedCount] = useState(0);
+  const [tool, setTool] = useState<Tool>('pen'); const [markedCount, setMarkedCount] = useState(0);
   const [aligning, setAligning] = useState(''); const [aligner] = useState(() => new Aligner(invoke, setAligning)); const [opening, setOpening] = useState('');
   // Each load takes a number; a slower, older load sees a newer number and drops its result.
   const assignmentLoad = useRef(0); const classLoad = useRef(0); const gradingLoad = useRef(0);
@@ -277,7 +277,7 @@ export default function App() {
       const fits = pageMismatch ? [] : await aligner.student(path);
       const strokes: Stroke[] = await invoke('marks:read', course, assignment, cls, student.student_id);
       const views = await viewsFor(path, fits, questions[qIndex], pageMismatch);
-      if (id === gradingLoad.current) setGrading({ fits, strokes, undo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, queue, ...views });
+      if (id === gradingLoad.current) { setTool('pen'); setGrading({ fits, strokes, undo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, queue, ...views }); }
       return true;
     } catch (e) {
       if (id !== gradingLoad.current) return true; // another student was opened meanwhile
@@ -403,12 +403,25 @@ export default function App() {
         extra={<button disabled={!className} onClick={importCsv}>Import CSV</button>} />
     </div>
     <div className="nav-divider" onMouseDown={dragHeight} />
+    {assignment && <div className="assignment-bar">
+      <div className="bar-row"><h3>{assignment}</h3>
+        {keyDone ? <span>✓ {questions.length} question(s) · Total points {totalMax} · {keyPages} page(s)</span> : <span className="badge warn">{hasKeyPdf ? 'Key not finished' : 'No key yet'}</span>}
+        {saveState && <span className="badge">{saveState === 'Saved' && !keyDone ? 'Draft saved' : saveState}</span>}
+        <span>{opening || gradeStatus} {whyNot}</span>{aligning && <span className="badge">{aligning}</span>}</div>
+      <div className="bar-row">
+        {className && <button onClick={() => change(() => nextInQueue([className]))} disabled={!canGrade}>Grade {className}</button>}
+        <button onClick={() => change(() => nextInQueue(linked.map(l => l.name)))} disabled={!!keyProblem || uploading || !linked.length}>Grade all</button>
+        <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button>
+        {markedCount > 0 && <button onClick={openMarked}>Marked PDFs ({markedCount})</button>}
+        <span className="bar-gap" />
+        <button onClick={uploadKey}>{hasKeyPdf ? 'Replace key PDF' : 'Upload key PDF'}</button>
+        <button disabled={!hasKeyPdf || (keyOpen && !grading)} onClick={() => change(async () => setKeyOpen(true))}>Edit key</button>
+        <button onClick={importKey}>Import key</button>
+        <button disabled={!hasKeyPdf || !keyDone} onClick={exportKey}>Export key</button></div>
+    </div>}
     <div className="workbench">
-      <h2>{[course, assignment, className].filter(Boolean).join(' › ') || 'Select a course'}</h2>
+      {!assignment && <h2>{[course, className].filter(Boolean).join(' › ') || 'Select a course'}</h2>}
       {held && <div className="banner"><p>Warning: this will clear {gradedCount} student's grades for {held.assignment}</p><button onClick={confirmHeld}>Confirm</button><button onClick={() => attempt(() => loadAssignment(course, assignment, true))}>Discard</button></div>}
-      {assignment && <section><h3>{assignment}</h3>
-        <p>{className && <button onClick={() => change(() => nextInQueue([className]))} disabled={!canGrade}>Grade {className}</button>} <button onClick={() => change(() => nextInQueue(linked.map(l => l.name)))} disabled={!!keyProblem || uploading || !linked.length}>Grade all</button> <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button> {markedCount > 0 && <button onClick={openMarked}>Marked PDFs ({markedCount})</button>} {opening || gradeStatus} {whyNot} {aligning && <span className="badge">{aligning}</span>}</p>
-      </section>}
       {grading && q && <section className="grading" ref={gradingRef}>
         <div className="grade-top">
           <div className="grade-title"><h3>Grading {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
@@ -427,10 +440,8 @@ export default function App() {
           <div><h4>Key</h4>{grading.keyViews.map((v, i) => <Viewer key={i} view={v} label="key answer" />)}</div>
         </div>
       </section>}
-      {assignment && !grading && <section><h3>Key {saveState && <span className="badge">{saveState === 'Saved' && !keyDone ? 'Draft saved' : saveState}</span>}</h3>
-        {!keyOpen && hasKeyPdf && <p>✓ {questions.length} question(s) · Total points {totalMax} · {keyPages} page(s) <button onClick={() => setKeyOpen(true)}>Edit key</button> <button onClick={exportKey}>Export key</button></p>}
-        {(keyOpen || !hasKeyPdf) && <p><button onClick={uploadKey}>{hasKeyPdf ? 'Replace key PDF' : 'Upload key PDF'}</button> <button onClick={importKey}>Import key</button> <button disabled={!hasKeyPdf || !keyDone} onClick={exportKey}>Export key</button></p>}
-        {keyOpen && hasKeyPdf && <div className="key-editor">
+      {assignment && !grading && keyOpen && hasKeyPdf && <section><h3>Key</h3>
+        <div className="key-editor">
           <div>{keyImgs.map((img, i) => <div key={i}>{keyPages > 1 && <h4>Page {i + 1} of {keyPages}</h4>}<KeyPage image={img} page={i + 1} questions={questions} onDraw={r => addQuestion(i + 1, r)} /></div>)}</div>
           <div className="key-list"><p>Drag a box around each question.</p>
             <ul>{questions.map(x => <li key={x.id}>{x.id}{keyPages > 1 && ` (page ${x.page})`} points: <input key={key.maxPoints[x.id]} className={key.maxPoints[x.id] === undefined ? 'needs' : ''} inputMode="decimal" defaultValue={key.maxPoints[x.id] ?? ''} onBlur={e => commitMax(x.id, e.currentTarget)} onKeyDown={e => { if (e.key !== 'Enter') return; const next = e.currentTarget.closest('li')?.nextElementSibling?.querySelector('input'); if (next) next.focus(); else e.currentTarget.blur(); }} /> <button aria-label={`Delete ${x.id}`} onClick={() => removeQuestion(x.id)}>Delete</button></li>)}</ul>
@@ -438,7 +449,7 @@ export default function App() {
             <button className="primary" disabled={!questions.length} onClick={saveKey}>Save key</button>
             {/* Below the button: above it, this line vanishing mid-click would move the button away from the mouse. */}
             {noPoints.length > 0 && <p className="needs-note">Still need points: {noPoints.join(', ')}</p>}</div>
-        </div>}
+        </div>
       </section>}
     </div>
   </div>;

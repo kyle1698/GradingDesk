@@ -51,3 +51,4 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}bu
 .key-list input.needs{border-color:var(--banner-border)}.key-list .needs-note{color:var(--banner-border);margin-top:8px}
 .viewer.pen canvas,.viewer.erase canvas,.viewer.pen canvas:active,.viewer.erase canvas:active{cursor:crosshair}.tools{display:inline-flex;gap:4px;font-weight:400}.tools .on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
 .workbench .grading{min-height:100%}
+.assignment-bar{flex:none;background:var(--panel);border-bottom:1px solid var(--border);padding:8px 12px;display:grid;gap:6px}.bar-row{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}.bar-row h3{margin:0}.bar-gap{width:12px}
