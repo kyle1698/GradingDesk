@@ -16,8 +16,7 @@ button,input{font:inherit;color:var(--text)}button{background:var(--btn-bg);bord
 .col-list li:hover{background:var(--row-hover)}.col-list li.sel{background:var(--accent-bg)}.col-list li.greyed{opacity:.55}.col-list li.bulk{outline:2px solid var(--accent);outline-offset:-2px}.link-btn{color:#15803d;font-weight:700}
 .row-btn{flex:1;min-width:0;background:none;border:0;text-align:left;padding:0;height:28px;overflow:hidden;text-overflow:ellipsis}
 .row-btn:hover{background:none}.icon-btn{flex:none;background:none;border:0;padding:2px 6px;height:24px}
-.col-footer{flex:none;display:flex;gap:6px;align-items:center;padding:8px;border-top:1px solid var(--hairline)}
-.col-footer input{flex:1}.col-footer label{white-space:nowrap}
+.col-footer{flex:none;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;border-top:1px solid var(--hairline)}
 .col-handle{flex:none;width:5px;cursor:col-resize;background:transparent;z-index:2}
 .col-handle:hover{background:var(--accent)}
 .nav-divider{flex:none;height:5px;cursor:row-resize;background:var(--hairline);z-index:2}
@@ -77,3 +76,8 @@ select.badges option{padding:4px 10px;border-radius:5px}select.badges option:hov
 .sheet .first{border-left:1px solid var(--border)}.sheet .section-grade{background:color-mix(in srgb,var(--section) 12%,var(--bg))}.sheet thead .group{border-bottom:0}
 .sheet thead .in-section{box-shadow:inset 0 2px var(--section)}.sheet .stay{position:sticky;left:calc(var(--name-width) + 12px)} /* keeps a section's name in view while its assignments scroll past */
 .modal .path{font-weight:600;overflow-wrap:anywhere}
+:root{--bad:#dc2626;--bad-bg:#fef2f2}@media (prefers-color-scheme:dark){:root{--bad:#f87171;--bad-bg:#3b1717}}
+input.bad,select.bad,.bad-box{border:2px solid var(--bad);background:var(--bad-bg)}.why{display:block;color:var(--bad);font-size:12px;margin-top:2px;white-space:normal;max-width:320px}
+.modal .field{display:block;margin:0 0 12px}.modal .field input:not([type]){margin-left:6px;width:260px}.pick-section{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:6px}.pick-section .section-tag{font-size:13px;padding:2px 8px}
+.student-rows{max-height:50vh;overflow-y:auto;margin-bottom:8px}.student-rows table{margin:0}.student-rows thead th{position:sticky;top:0;background:var(--bg)}.student-rows td:first-child input{width:130px}.student-rows td:nth-child(2) input{width:260px}
+.col-head .sort{margin-left:auto;padding:1px 4px;font-weight:400;font-size:12px}header .ws .link{color:inherit;overflow:hidden;text-overflow:ellipsis;max-width:100%;vertical-align:bottom}

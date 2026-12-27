@@ -1,23 +1,21 @@
-// One navigator column. Leave out onCreate, onRename or onDelete to hide that control.
+// One navigator column. Leave out onNew, onRename or onDelete to hide that control.
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 type RowAction = { label: string; className?: string; onClick: (name: string) => void };
 type Props = {
   title: string; items: string[]; selected: string; width: number; colRef: Ref<HTMLDivElement>; onSelect: (name: string, e: React.MouseEvent) => void;
-  createLabel?: string; onCreate?: (name: string) => void; onDelete?: (name: string) => void; onRename?: (from: string, to: string) => void;
+  newLabel?: string; onNew?: () => void; onDelete?: (name: string) => void; onRename?: (from: string, to: string) => void;
   label?: (name: string) => string; badge?: (name: string) => ReactNode; empty?: string;
-  disabled?: boolean; greyed?: Set<string>; bulk?: Set<string>; rowAction?: (name: string) => RowAction; menuItem?: { label: string; onClick: (name: string) => void }; extra?: ReactNode;
+  disabled?: boolean; greyed?: Set<string>; bulk?: Set<string>; rowAction?: (name: string) => RowAction; menuItem?: { label: string; onClick: (name: string) => void }; headExtra?: ReactNode; extra?: ReactNode; // headExtra: next to the title. extra: at the bottom
 };
-export function Column({ title, items, selected, width, colRef, onSelect, createLabel, onCreate, onDelete, onRename, label, badge, empty, disabled, greyed, bulk, rowAction, menuItem, extra }: Props) {
-  const [draft, setDraft] = useState('');
+export function Column({ title, items, selected, width, colRef, onSelect, newLabel, onNew, onDelete, onRename, label, badge, empty, disabled, greyed, bulk, rowAction, menuItem, headExtra, extra }: Props) {
   const [editing, setEditing] = useState<string | null>(null); const [editDraft, setEditDraft] = useState('');
   const [menu, setMenu] = useState<{ name: string; x: number; y: number } | null>(null);
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => { list.current?.querySelector('li.sel')?.scrollIntoView({ block: 'nearest' }); }, [selected]);
   const startRename = (name: string) => { if (!onRename) return; setEditing(name); setEditDraft(name); setMenu(null); };
   const commitRename = (name: string) => { const to = editDraft.trim(); setEditing(null); if (to && to !== name) onRename?.(name, to); };
-  const create = () => { const name = draft.trim(); if (!name || disabled) return; onCreate?.(name); setDraft(''); };
   return <div className="nav-col" ref={colRef} style={{ flex: `0 0 ${width}px` }}>
-    <div className="col-head">{title} <span className="badge">{items.length}</span></div>
+    <div className="col-head">{title} <span className="badge">{items.length}</span>{headExtra}</div>
     <ul className="col-list" ref={list}>{!items.length && empty && <li className="empty">{empty}</li>}{items.map(n => {
       const action = rowAction?.(n);
       return <li key={n} className={`${n === selected ? 'sel' : ''}${greyed?.has(n) ? ' greyed' : ''}${bulk?.has(n) ? ' bulk' : ''}`}>
@@ -30,6 +28,6 @@ export function Column({ title, items, selected, width, colRef, onSelect, create
       </li>;
     })}</ul>
     {menu && <><div className="click-away" onClick={() => setMenu(null)} /><div className="menu" style={{ left: menu.x, top: menu.y }}>{onRename && <button onClick={() => startRename(menu.name)}>Rename</button>}{menuItem && <button onClick={() => { setMenu(null); menuItem.onClick(menu.name); }}>{menuItem.label}</button>}{onDelete && <button onClick={() => { setMenu(null); onDelete(menu.name); }}>Delete</button>}</div></>}
-    <footer className="col-footer">{onCreate && <><input placeholder={createLabel} value={draft} disabled={disabled} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') create(); }} /><button disabled={disabled} onClick={create}>+ New</button></>}{extra}</footer>
+    <footer className="col-footer">{onNew && <button disabled={disabled} onClick={onNew}>+ New {newLabel}</button>}{extra}</footer>
   </div>;
 }

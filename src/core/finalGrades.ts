@@ -4,7 +4,7 @@
 import { gradedQuestions, pointsEarned, type CourseBook } from './courseGradebook';
 import { questionsWithoutPoints } from './regions';
 import { curveScores, type Curve } from './curve';
-import type { GradeFormat, Section } from './gradeFormat';
+import { sortAssignments, type GradeFormat, type Section } from './gradeFormat';
 import type { ManifestEntry } from './types';
 
 export type Status = 'N/A' | 'Missing' | 'Not graded' | 'Partly graded' | 'Recheck' | 'Graded';
@@ -31,8 +31,8 @@ export function finalPercent(sections: SectionGrade[]): number | null {
 export const hasGradedWork = (s: StudentGrades): boolean => s.uncurved !== null && Object.values(s.scores).some(x => x.status === 'Graded');
 
 export function buildGradebook(book: CourseBook, format: GradeFormat | null, classes: { name: string; entries: ManifestEntry[] }[], handedIn: (className: string, student_id: string, assignment: string) => boolean): GradebookView {
-  const sections = format?.sections ?? [], place = (a: string) => { const i = sections.findIndex(s => s.name === format?.assignments[a]?.section); return i < 0 ? sections.length : i; };
-  const assignments: AssignmentInfo[] = [...book.order].sort((a, b) => place(a) - place(b) || a.localeCompare(b, 'en', { numeric: true })).map(name => { // grouped by section
+  const sections = format?.sections ?? [];
+  const assignments: AssignmentInfo[] = sortAssignments(book.order, format, 'section').map(name => {
     const { questions, key } = book.defs[name], rule = format?.assignments[name];
     const finished = questions.length > 0 && !questionsWithoutPoints(questions, key.maxPoints).length;
     return { name, section: rule?.section ?? null, missingAs: rule?.missingAs ?? null, curve: rule?.curve ?? null, questions: questions.map(q => ({ id: q.id, max: key.maxPoints[q.id] ?? null })), max: finished ? Math.round(questions.reduce((s, q) => s + key.maxPoints[q.id], 0) * 100) / 100 : null };

@@ -121,9 +121,16 @@ async function loadBook(course: string): Promise<CourseBook> {
     const actual = text.split(/\r?\n/, 1)[0] ?? '';
     throw new Error(`Gradebook for course '${course}' at ${gbFile(course)} does not match the assignments on disk (${Object.keys(defs).join(', ') || 'none'}): ${e?.message ?? e}. Expected header: ${expectedHeader(defs).join(',')}. Actual first line: ${actual}. No changes were made.`);
   }
-  for (const c of await readClasses(course)) syncClass(book, c.name, c.entries, linkedTo(course, book, c.name));
+  for (const c of await readClasses(course)) {
+    const had = new Set(book.rows.filter(r => r.class === c.name).map(r => r.student_id));
+    syncClass(book, c.name, c.entries, linkedTo(course, book, c.name));
+    const added = c.entries.map(e => e.student_id).filter(id => !had.has(id)); if (!added.length) continue;
+    console.warn(`Gradebook rows were missing in ${course}/${c.name}: ${added.join(', ')}`);
+    repaired.set(course, new Set([...(repaired.get(course) ?? []), ...added.map(id => `${c.name}/${id}`)]));
+  }
   return book;
 }
+const repaired = new Map<string, Set<string>>(); // rows added back since the course was last opened, so the teacher can be told
 const linkedTo = (course: string, book: CourseBook, className: string) => book.order.filter(a => existsSync(path.join(assignmentDir(course, a), className)));
 async function handedIn(course: string, book: CourseBook): Promise<(className: string, student_id: string, assignment: string) => boolean> {
   const found = new Set<string>(); const ids = new Map<string, ManifestEntry[]>();
@@ -392,6 +399,7 @@ handle('fs:read-text', (file: string) => fs.readFile(file, 'utf8'));
 handle('gradebook:refresh', async (course: string) => {
   const book = await loadBook(course), text = await bookText(course, book);
   if (text !== await ifMissing(fs.readFile(gbFile(course), 'utf8'), '')) await atomicWrite(gbFile(course), text);
+  const back = [...(repaired.get(course) ?? [])]; repaired.delete(course); return back;
 });
 handle('gradebook:read', async (course: string) => {
   const book = await loadBook(course); return buildGradebook(book, await readFormat(course), await readClasses(course), await handedIn(course, book));

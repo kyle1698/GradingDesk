@@ -68,12 +68,3 @@ export function GradeFormatDialog({ course, isNew, format, assignments, onSave, 
     </form>
   </Modal>;
 }
-
-// A new assignment in a course with several sections has to say which one it's in.
-export function SectionDialog({ assignment, sections, onSave, onClose }: { assignment: string; sections: string[]; onSave: (section: string) => Save; onClose: () => void }) {
-  const [error, setError] = useState('');
-  return <Modal title={`Which section is ${assignment} in?`} onClose={onClose}>
-    <div className="bar-row">{sections.map(s => <button key={s} onClick={async () => setError(await onSave(s) ?? '')}>{s}</button>)}</div>
-    <footer><span className="notice">{error}</span><button onClick={onClose}>Cancel</button></footer>
-  </Modal>;
-}

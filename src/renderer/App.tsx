@@ -3,14 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PdfCache, loadPdf, onStraight, straightMaps } from './pdf';
 import { Aligner, type Fits } from './aligner';
-import { GradeFormatDialog, SectionDialog } from './GradeFormatDialog';
+import { GradeFormatDialog } from './GradeFormatDialog';
+import { MoveDialog, NewDialog } from './NewDialog';
+import { StudentsDialog } from './StudentsDialog';
+import { manifestToCsv } from '../core/manifest';
 import { COURSE_LEVEL, Gradebook, type OpenScore, type Place } from './Gradebook';
 import type { GradebookView } from '../core/finalGrades';
 import { SectionTag } from './SectionTag';
 import { DefaultWorkspaceDialog } from './DefaultWorkspaceDialog';
 import { Viewer, type Tool, type View } from './Viewer';
 import type { Stroke } from '../core/marks';
-import type { GradeFormat } from '../core/gradeFormat';
+import { sortAssignments, type GradeFormat } from '../core/gradeFormat';
 import type { Curve } from '../core/curve';
 import { locate, placer } from '../core/align';
 import { useLayout } from './layout';
@@ -80,7 +83,10 @@ export default function App() {
   const [trail, setTrail] = useState<{ stops: Stop[]; at: number }>({ stops: [{ view: 'grading', course: '', place: COURSE_LEVEL }], at: 0 });
   const [toOpen, setToOpen] = useState<OpenScore | null>(null); // a score clicked in the gradebook, opened once its assignment has loaded
   const [format, setFormat] = useState<GradeFormat | null>(null);
-  const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradeFormat | null; assignments: string[] } | null>(null); const [sectionFor, setSectionFor] = useState(''); // open dialogs
+  const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradeFormat | null; assignments: string[] } | null>(null); // open dialogs
+  const [creating, setCreating] = useState<'class' | 'assignment' | null>(null); const [moving, setMoving] = useState('');
+  const [roster, setRoster] = useState<{ students: ManifestEntry[]; elsewhere: Map<string, string> } | null>(null);
+  const [sortBy, setSortBy] = useState<'name' | 'section'>(() => localStorage.getItem('assignmentSort') === 'section' ? 'section' : 'name');
   const [tool, setTool] = useState<Tool>('pen'); const [markedCount, setMarkedCount] = useState(0);
   const [aligning, setAligning] = useState(''); const [aligner] = useState(() => new Aligner(invoke, setAligning)); const [opening, setOpening] = useState('');
   // Each load takes a number; a slower, older load sees a newer number and drops its result.
@@ -123,7 +129,8 @@ export default function App() {
   const loadCourse = async (c: string) => {
     setClasses(c ? await invoke('class:list', c) : []); setAssignments(c ? await invoke('assignment:list', c) : []);
     setShared(c ? await invoke('course:shared-ids', c) : []); setFormat(c ? await invoke('course:format', c) : null);
-    if (c) await invoke('gradebook:refresh', c);
+    const back: string[] = c ? await invoke('gradebook:refresh', c) : [];
+    if (back.length) note([`These students were in the class list but missing from the gradebook of ${c}, so they were added back: ${back.join(', ')}. Any points they had are gone, so check their grades.`]);
   };
   const loadCounts = async (c: string, a: string) => {
     const [r, l] = await Promise.all([invoke('assignment:read', c, a), invoke('assignment:linked', c, a)]);
@@ -219,15 +226,23 @@ export default function App() {
     try { for (const n of names) await invoke('assignment:unlink', course, assignment, n); } finally { await refreshLinks(); }
   });
   const importCsv = () => change(async () => {
-    const file = await invoke('fs:pick-file', [{ name: 'CSV', extensions: ['csv'] }]); if (!file) return;
-    const text = await invoke('fs:read-text', file); const p = await invoke('manifest:preview', course, className, text);
+    const file = await invoke('fs:pick-file', [{ name: 'CSV', extensions: ['csv'] }]); if (file) await replaceList(await invoke('fs:read-text', file));
+  });
+  // Shows what would change and asks first. False if the answer was no.
+  const replaceList = async (text: string): Promise<boolean> => {
+    const p = await invoke('manifest:preview', course, className, text);
     const ids = (list: ManifestEntry[]) => list.map(e => `${e.student_id} ${e.name}`).join(', ') || 'none';
     const renamed = p.renamed.map((r: any) => `${r.student_id}: ${r.oldName} → ${r.newName}`).join(', ') || 'none';
-    if (!confirm(`Import into ${className}?\nAdded: ${ids(p.added)}\nRemoved: ${ids(p.removed)}\nRenamed: ${renamed}${p.issues.length ? `\nIssues: ${p.issues.map((i: any) => i.message).join('; ')}` : ''}`)) return;
+    if (!confirm(`Update ${className}?\nAdded: ${ids(p.added)}\nRemoved: ${ids(p.removed)}\nRenamed: ${renamed}${p.issues.length ? `\nIssues: ${p.issues.map((i: any) => i.message).join('; ')}` : ''}`)) return false;
     await invoke('manifest:replace', course, className, text);
     if (assignment) await refreshLinks(); else await loadClass(course, '', className);
-    setShared(await invoke('course:shared-ids', course));
+    setShared(await invoke('course:shared-ids', course)); return true;
+  };
+  const editStudents = () => change(async () => {
+    const lists = await Promise.all(classes.map(async name => ({ name, entries: (await invoke('manifest:read', course, name)).entries as ManifestEntry[] })));
+    setRoster({ students: lists.find(l => l.name === className)!.entries, elsewhere: new Map(lists.filter(l => l.name !== className).flatMap(l => l.entries.map(e => [e.student_id.toLowerCase(), l.name] as [string, string]))) });
   });
+  const saveStudents = async (entries: ManifestEntry[]) => { try { if (await replaceList(manifestToCsv(entries))) setRoster(null); return null; } catch (e) { return errorText(e); } };
 
   // Editing the key
   const uploadKey = () => change(async () => {
@@ -500,10 +515,15 @@ export default function App() {
     setFormatFor(null); return null;
   };
   const sectionTag = (a: string) => { const section = format?.assignments[a]?.section; return section && format!.sections.length > 1 && <SectionTag name={section} sections={format!.sections} />; };
-  const createInSection = async (section: string) => {
-    try { await invoke('assignment:create', course, sectionFor, section); } catch (e) { return errorText(e); }
-    setSectionFor(''); void attempt(() => loadCourse(course)); return null;
+  const create = async (name: string, section: string) => {
+    try { await invoke(`${creating}:create`, course, name, ...(section ? [section] : [])); } catch (e) { return errorText(e); }
+    setCreating(null); void attempt(() => loadCourse(course)); return null;
   };
+  const moveTo = async (section: string) => {
+    try { await invoke('course:set-section', course, moving, section); setFormat(await invoke('course:format', course)); } catch (e) { return errorText(e); }
+    setMoving(''); return null;
+  };
+  const inSections = !!format && format.sections.length > 1;
   const shortcut = (e: KeyboardEvent) => {
     if (document.querySelector('dialog[open]')) return;
     const mod = e.metaKey || e.ctrlKey, field = e.target instanceof HTMLInputElement ? e.target : null;
@@ -531,7 +551,7 @@ export default function App() {
     <header><h1>GradingDesk</h1>
       <span className="tools"><button aria-label="Back" title={`Back (${MOD}[ or the mouse's back button)`} disabled={stepTo(-1) === null} onClick={() => step(-1)}>←</button><button aria-label="Forward" title={`Forward (${MOD}] or the mouse's forward button)`} disabled={stepTo(1) === null} onClick={() => step(1)}>→</button></span>
       <span className="tools" role="tablist">{(['grading', 'gradebook'] as const).map(v => <button key={v} role="tab" aria-selected={v === view} className={v === view ? 'on' : ''} onClick={() => { if (v !== view) void visit({ view: v, course, place }); }}>{v === 'grading' ? 'Grading' : 'Gradebook'}</button>)}</span>
-      <span className="ws">Workspace: {ws.path}</span>
+      <span className="ws">Workspace: <button className="link" title="Open this folder" onClick={() => attempt(() => invoke('workspace:show'))}>{ws.path}</button></span>
       <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button disabled={ws.chosen && ws.path === ws.default} onClick={() => ws.chosen ? attempt(async () => { const e = await openDefault(); if (e) throw new Error(e); }) : setAskDefault(true)}>Default workspace</button><button onClick={resetLayout}>Reset layout</button>
       <div className="recents"><button onClick={() => setRecentsOpen(o => !o)}>Recent ▾</button>
         {recentsOpen && <><div className="click-away" onClick={() => setRecentsOpen(false)} /><div className="menu">{ws.recents.map(r => <button key={r} onClick={() => { setRecentsOpen(false); if (r !== ws.path) void switchWorkspace('workspace:recent', r); }}>{r}{r === ws.path && <> <span className="badge done">Current</span></>}</button>)}</div></>}</div>
@@ -542,32 +562,34 @@ export default function App() {
       onCourse={c => visit({ view: 'gradebook', course: c, place: COURSE_LEVEL })} onFormat={() => editFormat(course)} onOpen={score => visit({ view: 'grading', course, place, score })} onCurve={setCurve} />}
     <div className={`grading-view ${view === 'grading' ? '' : 'hidden'}`}>
     <div className="navigator" ref={navRef} style={{ height: layout.navHeight }}>
-      <Column title="Courses" createLabel="course" items={courses} selected={course} width={layout.colWidths[0]} colRef={colRef(0)}
+      <Column title="Courses" newLabel="course" items={courses} selected={course} width={layout.colWidths[0]} colRef={colRef(0)}
         onSelect={c => change(() => showCourse(c))}
-        onCreate={n => setFormatFor({ course: n, isNew: true, format: null, assignments: [] })}
+        onNew={() => setFormatFor({ course: '', isNew: true, format: null, assignments: [] })}
         menuItem={{ label: 'Grade settings', onClick: editFormat }}
         onDelete={n => { if (confirm(`Move course ${n} to the trash?`)) void change(async () => { await invoke('course:delete', n); if (n === course) await showCourse(''); setCourses(await invoke('course:list')); }); }}
         onRename={(from, to) => change(async () => { await invoke('course:rename', from, to); if (from === course) await showCourse(to); setCourses(await invoke('course:list')); })} />
       <div className="col-handle" onMouseDown={dragColumn(0)} />
-      <Column title="Classes" createLabel="class" items={classes} selected={className} width={layout.colWidths[1]} colRef={colRef(1)} disabled={!course}
+      <Column title="Classes" newLabel="class" items={classes} selected={className} width={layout.colWidths[1]} colRef={colRef(1)} disabled={!course}
         greyed={greyed} bulk={bulk} badge={n => { const l = linked.find(x => x.name === n); return l && <span className={`badge ${l.total > 0 && l.done === l.total ? 'done' : ''}`}>{l.done}/{l.total} graded</span>; }}
         rowAction={assignment ? n => linkedNames.has(n) ? { label: '✕', onClick: () => unlink([n]) } : { label: '+', className: 'link-btn', onClick: () => link([n]) } : undefined}
         onSelect={classRowClick}
-        onCreate={n => attempt(async () => { await invoke('class:create', course, n); await loadCourse(course); })}
+        onNew={() => setCreating('class')}
         onDelete={n => { if (confirm(`Move class ${n}, its student PDFs and all its grades to the trash?`)) void change(async () => { await invoke('class:delete', course, n); clearBulk(); await loadCourse(course); if (n === className) await showClass(''); await loadAssignment(course, assignment); }); }}
         onRename={(from, to) => change(async () => { await invoke('class:rename', course, from, to); clearBulk(); await loadCourse(course); await loadAssignment(course, assignment); if (from === className) await showClass(to); })}
         extra={<>{assignment && toLink.length > 0 && <button onClick={() => link(toLink)}>Link {toLink.length}</button>}{assignment && toUnlink.length > 0 && <button onClick={() => unlink(toUnlink)}>Unlink {toUnlink.length}</button>}</>} />
       <div className="col-handle" onMouseDown={dragColumn(1)} />
-      <Column title="Assignments" createLabel="assignment" items={assignments} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course} badge={sectionTag}
+      <Column title="Assignments" newLabel="assignment" items={sortAssignments(assignments, format, inSections ? sortBy : 'name')} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course} badge={sectionTag}
         onSelect={a => change(() => showAssignment(a))}
-        onCreate={n => format && format.sections.length > 1 ? setSectionFor(n) : attempt(async () => { await invoke('assignment:create', course, n); await loadCourse(course); })}
+        onNew={() => setCreating('assignment')} menuItem={inSections ? { label: 'Change section', onClick: setMoving } : undefined}
+        headExtra={inSections && <select className="sort" aria-label="Sort assignments" value={sortBy} onChange={e => { const by = e.target.value as typeof sortBy; setSortBy(by); localStorage.setItem('assignmentSort', by); }}><option value="name">A–Z</option><option value="section">By section</option></select>}
+        extra={assignment && classes.length > 0 && (classes.every(c => linkedNames.has(c)) ? <button onClick={() => unlink(linked.map(l => l.name))}>Unlink all classes</button> : <button onClick={() => link(classes.filter(c => !linkedNames.has(c)))}>Link all classes</button>)}
         onDelete={n => { if (confirm(`Move assignment ${n} and its grades to the trash?`)) void change(async () => { await invoke('assignment:delete', course, n); await loadCourse(course); if (n === assignment) await showAssignment(''); }); }}
         onRename={(from, to) => change(async () => { await invoke('assignment:rename', course, from, to); await loadCourse(course); if (from === assignment) await showAssignment(to); })} />
       <div className="col-handle" onMouseDown={dragColumn(2)} />
       <Column title="Students" items={students.map(s => s.student_id)} selected={grading?.className === className ? grading.student.student_id : ''} width={layout.colWidths[3]} colRef={colRef(3)}
         label={id => `${id} ${byId.get(id)?.name ?? ''}`} badge={studentBadge} greyed={assignment ? new Set(students.filter(s => !s.file).map(s => s.student_id)) : undefined}
-        empty={className ? 'No students yet. Use Import CSV.' : 'Select a class.'} onSelect={id => clickStudent(id)}
-        extra={<button disabled={!className} onClick={importCsv}>Import CSV</button>} />
+        empty={className ? 'No students yet. Use Edit students or Import CSV.' : 'Select a class.'} onSelect={id => clickStudent(id)}
+        extra={<><button disabled={!className} onClick={editStudents}>Edit students</button><button disabled={!className} onClick={importCsv}>Import CSV</button></>} />
     </div>
     <div className="nav-divider" onMouseDown={dragHeight} />
     {assignment && <div className="assignment-bar">
@@ -639,6 +661,8 @@ export default function App() {
     </div>
     {askDefault && <DefaultWorkspaceDialog path={ws.default} chosen={ws.chosen} first={ws.first} onUse={openDefault} onPick={pickDefault} onClose={() => setAskDefault(false)} />}
     {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
-    {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
+    {creating && <NewDialog kind={creating} taken={creating === 'class' ? classes : assignments} sections={creating === 'assignment' && inSections ? format.sections : []} onSave={create} onClose={() => setCreating(null)} />}
+    {moving && format && <MoveDialog assignment={moving} current={format.assignments[moving]?.section ?? ''} sections={format.sections} onSave={moveTo} onClose={() => setMoving('')} />}
+    {roster && <StudentsDialog className={className} {...roster} onSave={saveStudents} onClose={() => setRoster(null)} />}
   </div>;
 }

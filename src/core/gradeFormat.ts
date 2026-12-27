@@ -27,6 +27,11 @@ export function formatProblem(f: GradeFormat): string | null {
   const lost = Object.entries(f.assignments).find(([, a]) => !f.sections.some(s => s.name === a.section));
   return lost ? `Pick a section for ${lost[0]}.` : null;
 }
+// Assignments in name order (hw2 before hw10), or grouped by section in the order of the sections. Ones without a section go last.
+export function sortAssignments(names: string[], f: GradeFormat | null, by: 'name' | 'section'): string[] {
+  const place = (a: string) => { const i = f ? f.sections.findIndex(s => s.name === f.assignments[a]?.section) : -1; return i < 0 ? Infinity : i; };
+  return [...names].sort((a, b) => (by === 'section' && place(a) !== place(b) ? place(a) - place(b) : a.localeCompare(b, 'en', { numeric: true })));
+}
 export const validMissingAs = (n: unknown): boolean => typeof n === 'number' && n >= 0 && n <= 100;
 const validCurve = (c: Curve | undefined): boolean => c === undefined || !!c && !curveProblem(c);
 export function validateGradeFormat(doc: unknown): GradeFormat {
