@@ -53,3 +53,7 @@ npm run build
 npm run smoke   # a whole grading session with made-up students
 npm run dist    # installers for this system, in release/
 ```
+
+## License
+
+[MIT](LICENSE)
