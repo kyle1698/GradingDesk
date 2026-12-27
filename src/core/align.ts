@@ -213,6 +213,21 @@ export function placer(fit: PageFit): Mapping {
   return (x, y) => { const [u, v] = map(x * kw, y * kh); return unturn(fit.turn, u / sw, v / sh, 1, 1); };
 }
 
+// The reverse of placer(): original student page position to key page position. Solved step by step because a bend has no direct inverse.
+export function unplacer(fit: PageFit): Mapping {
+  const place = placer(fit), e = 1e-3;
+  return (u, v) => {
+    let x = 0.5, y = 0.5;
+    for (let i = 0; i < 12; i++) {
+      const [a, b] = place(x, y), [ax, bx] = place(x + e, y), [ay, by] = place(x, y + e); const du = u - a, dv = v - b;
+      const j = [(ax - a) / e, (ay - a) / e, (bx - b) / e, (by - b) / e], det = j[0] * j[3] - j[1] * j[2]; if (Math.abs(det) < 1e-9) break;
+      x = Math.max(-1, Math.min(2, x + (du * j[3] - dv * j[1]) / det)); y = Math.max(-1, Math.min(2, y + (dv * j[0] - du * j[2]) / det));
+      if (Math.hypot(du, dv) < 1e-7) break;
+    }
+    return [x, y];
+  };
+}
+
 // Whether the fit can be trusted for one question, and how much extra to show around it (0-1 of the page).
 export function locate(fit: PageFit, r: Region): { sure: boolean; margin: number } {
   const [kw, kh] = fit.size, x0 = r.x * kw, x1 = x0 + r.width * kw, y0 = r.y * kh, y1 = y0 + r.height * kh;

@@ -3,7 +3,7 @@ import * as pdfjs from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { Region } from '../core/types';
-import { ALIGN_SIZE, placer, type Gray, type PageFit } from '../core/align';
+import { ALIGN_SIZE, placer, unplacer, type Gray, type PageFit } from '../core/align';
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const PAGE_SIZE = 2000; // long side in pixels, about 180 DPI for a letter page
 const worker = new pdfjs.PDFWorker(); // shared: by default pdf.js starts a new worker for every document
@@ -29,6 +29,11 @@ export async function grayPage(doc: PDFDocumentProxy, pageNum: number): Promise<
 // Redraws a student page so it lines up with the key, with a little extra around the edges.
 const EDGE = 0.03;
 export const onStraight = (r: Region): Region => ({ x: (r.x + EDGE) / (1 + 2 * EDGE), y: (r.y + EDGE) / (1 + 2 * EDGE), width: r.width / (1 + 2 * EDGE), height: r.height / (1 + 2 * EDGE) });
+// Positions on a straightened page to and from the student's original page.
+export function straightMaps(fit: PageFit) {
+  const place = placer(fit), unplace = unplacer(fit), all = 1 + 2 * EDGE;
+  return { toPage: (x: number, y: number) => place(x * all - EDGE, y * all - EDGE), fromPage: (x: number, y: number): [number, number] => { const [a, b] = unplace(x, y); return [(a + EDGE) / all, (b + EDGE) / all]; } };
+}
 function straighten(source: HTMLCanvasElement, fit: PageFit): HTMLCanvasElement {
   const [kw, kh] = fit.size, scale = PAGE_SIZE / Math.max(kw, kh), W = Math.round(kw * scale), H = Math.round(kh * scale), sw = source.width, sh = source.height;
   const from = source.getContext('2d')!.getImageData(0, 0, sw, sh).data, out = document.createElement('canvas'); out.width = W; out.height = H;

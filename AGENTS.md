@@ -38,6 +38,12 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 - Runs in web workers via `src/renderer/aligner.ts`, in the background after upload. Saved to `<class>/alignment/<student>.json`, keyed on size+mtime of both PDFs and `ALIGN_VERSION` (bump it when results change).
 - Tuned on simulated photos only (in the last run 0 of 1188 trusted answers were >3% off; earlier runs had about 0.1-0.3%, all cut-off or curled pages). When changing it, score it on random photos it wasn't tuned on, and count *trusted but wrong* first.
 
+## Marks and marked PDFs
+
+- Pen strokes (`src/core/marks.ts`) are stored in original-page positions in `<class>/marks/<student>.json`, saved with *Confirm & save*. `placer()`/`unplacer()` convert to and from the straightened view.
+- `src/main/markedPdf.ts` (pdf-lib) writes `<class>/marked/<student>_marked.pdf` over the original pages. Generated output: `marked:pending` compares a hash of everything it was made from (`marked/.made.json`), so it's rewritten when points, key, marks or scan change, and removed when a student is no longer fully graded or is marked `Recheck`.
+- Replacing a submission moves its marks and marked PDF to the trash with it.
+
 ## Performance & stability
 
 - **Fast/responsive is a top priority** — no hangs or large load times. `PdfCache` (`src/renderer/pdf.ts`) keeps the key and the current student only; rendered pages are ~12 MB each, so `drop()` the rest. PDFs cross IPC as bytes, not base64.

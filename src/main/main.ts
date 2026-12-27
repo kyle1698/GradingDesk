@@ -1,15 +1,20 @@
 // Main process: all file access, one IPC handler per action.
 // Assumes gradebook.csv columns always match assignments/*/key.json, so anything that
 // changes one must change the other in the same handler.
-import { app, BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
+import { createHash } from 'crypto';
+import { app, BrowserWindow, dialog, ipcMain, screen, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
 import { constants, existsSync, readFileSync, writeFileSync, promises as fs } from 'fs';
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs } from '../core/manifest';
 import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
+import { ALIGN_VERSION, type PageFit } from '../core/align';
+import { validateMarks, type Stroke } from '../core/marks';
+import { buildMarkedPdf } from './markedPdf';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
 import { validateAnswerKey } from '../core/answerKey';
+import { questionsWithoutPoints } from '../core/regions';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
 
@@ -27,10 +32,10 @@ const gbFile = (course: string) => path.join(root(), course, 'gradebook.csv');
 async function ifMissing<T>(work: Promise<T>, fallback: T): Promise<T> {
   try { return await work; } catch (e: any) { if (e?.code === 'ENOENT') return fallback; throw e; }
 }
-async function atomicWrite(file: string, data: string) {
+async function atomicWrite(file: string, data: string | Uint8Array) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  await fs.writeFile(tmp, data, 'utf8'); await fs.rename(tmp, file);
+  await fs.writeFile(tmp, data); await fs.rename(tmp, file);
 }
 async function atomicCopy(src: string, dest: string) {
   if (path.resolve(src) === path.resolve(dest)) return;
@@ -318,11 +323,13 @@ handle('grade:list', async (course: string, assignment: string, className: strin
   for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];
   return out;
 });
-handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>) => {
+handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>, marks?: unknown) => {
   const book = await loadBook(course); const def = book.defs[assignment];
   if (!def?.questions.length) throw new Error('Draw the question boxes before grading.');
   const allowOverride = !!(await submissionFile(course, assignment, className, student_id)); // a PDF makes an N/A (late) student gradable
-  await saveBook(course, upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride }));
+  upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride });
+  if (marks !== undefined) await atomicWrite(marksFile(course, assignment, className, student_id), JSON.stringify({ strokes: validateMarks({ strokes: marks }) }));
+  await saveBook(course, book);
 });
 
 // Student submissions
@@ -351,6 +358,8 @@ handle('submissions:import', async (course: string, assignment: string, subs: Su
       const old = await submissionFile(course, assignment, s.className, s.student_id);
       if (old) {
         await fs.mkdir(path.join(trash, s.className), { recursive: true }); await fs.rename(old, path.join(trash, s.className, path.basename(old)));
+        // Marks belong to the old pages, so they go with them.
+        for (const f of [marksFile(course, assignment, s.className, s.student_id), markedFile(course, assignment, s.className, s.student_id)]) if (existsSync(f)) await fs.rename(f, path.join(trash, s.className, `${path.basename(f, path.extname(f))}${f.endsWith('.json') ? '-marks' : ''}${path.extname(f)}`));
         const seg = book.rows.find(r => r.class === s.className && r.student_id === s.student_id)?.segments[assignment];
         if (seg && hasPoints(seg)) { seg.stale = true; flagged = true; } // graded from the old PDF
       }
@@ -366,17 +375,60 @@ async function alignmentStamp(course: string, assignment: string, className: str
   for (const f of [path.join(base, 'key.pdf'), path.join(base, className, file)]) { const s = await fs.stat(f); stamps.push(`${s.size}-${s.mtimeMs}`); }
   return stamps.join('/');
 }
-handle('align:read', async (course: string, assignment: string, className: string, file: string, version: number) => {
+async function readAlignment(course: string, assignment: string, className: string, file: string, version: number): Promise<{ stamp: string; fits: (PageFit | null)[] | null }> {
   const stamp = await alignmentStamp(course, assignment, className, file, version);
   const text = await ifMissing<string | null>(fs.readFile(alignmentFile(course, assignment, className, file), 'utf8'), null);
   if (text === null) return { stamp, fits: null };
   try { const saved = JSON.parse(text); return { stamp, fits: saved.stamp === stamp && Array.isArray(saved.fits) ? saved.fits : null }; }
   catch (e) { console.warn(`Damaged alignment for ${className}/${file}; it will be worked out again.`, e); return { stamp, fits: null }; }
-});
+}
+handle('align:read', readAlignment);
 handle('align:save', async (course: string, assignment: string, className: string, file: string, stamp: string, fits: unknown[]) => {
   if (stamp !== await alignmentStamp(course, assignment, className, file, Number(stamp.split('/')[0]))) return; // a PDF was replaced meanwhile, so this no longer applies
   await atomicWrite(alignmentFile(course, assignment, className, file), JSON.stringify({ stamp, fits }));
 });
+
+// Pen marks, and the marked PDFs handed back to students
+const marksFile = (course: string, assignment: string, className: string, student_id: string) => path.join(assignmentDir(course, assignment), className, 'marks', `${student_id}.json`);
+const markedDir = (course: string, assignment: string, className: string) => path.join(assignmentDir(course, assignment), className, 'marked');
+const markedFile = (course: string, assignment: string, className: string, student_id: string) => path.join(markedDir(course, assignment, className), `${student_id}_marked.pdf`);
+async function readMarks(course: string, assignment: string, className: string, student_id: string): Promise<Stroke[]> {
+  const file = marksFile(course, assignment, className, student_id); const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null);
+  if (text === null) return [];
+  try { return validateMarks(JSON.parse(text)); } catch (e: any) { throw new Error(`Cannot read ${file}: ${e?.message ?? e}`); }
+}
+handle('marks:read', readMarks);
+// What a marked PDF was made from, so it's rewritten when the points, key, marks or scan change, and only then.
+const madeFile = (course: string, assignment: string, className: string) => path.join(markedDir(course, assignment, className), '.made.json');
+async function markedState(course: string, assignment: string, className: string) {
+  const book = await loadBook(course), def = book.defs[assignment], keyDone = def.questions.length > 0 && !questionsWithoutPoints(def.questions, def.key.maxPoints).length;
+  let made: Record<string, string> = {}; const text = await ifMissing(fs.readFile(madeFile(course, assignment, className), 'utf8'), '{}');
+  try { made = JSON.parse(text); } catch (e) { console.warn('The list of finished marked PDFs was damaged; they will all be rewritten.', e); }
+  return { def, made, finished: keyDone ? book.rows.filter(r => r.class === className && !r.segments[assignment]?.stale && gradedQuestions(r.segments[assignment], def.questions) === def.questions.length) : [] };
+}
+async function markedInput(course: string, assignment: string, className: string, student_id: string, def: Defs[string], points: Record<string, string>) {
+  const file = await submissionFile(course, assignment, className, student_id); if (!file) return null;
+  const { fits, stamp } = await readAlignment(course, assignment, className, path.basename(file), ALIGN_VERSION), strokes = await readMarks(course, assignment, className, student_id);
+  return { file, input: { questions: def.questions, key: def.key, points, fits: fits ?? [], strokes }, id: createHash('sha256').update(JSON.stringify([stamp, !!fits, def, points, strokes])).digest('hex') };
+}
+// Students whose marked PDF is missing or out of date.
+handle('marked:pending', async (course: string, assignment: string, className: string) => {
+  const { def, made, finished } = await markedState(course, assignment, className); const out: string[] = [];
+  for (const r of finished) { const m = await markedInput(course, assignment, className, r.student_id, def, r.segments[assignment].points); if (m && (made[r.student_id] !== m.id || !existsSync(markedFile(course, assignment, className, r.student_id)))) out.push(r.student_id); }
+  // Someone no longer fully graded shouldn't have a final-looking PDF lying around.
+  const done = new Set(finished.map(r => r.student_id));
+  for (const id of Object.keys(made)) if (!done.has(id)) { await fs.rm(markedFile(course, assignment, className, id), { force: true }); delete made[id]; await atomicWrite(madeFile(course, assignment, className), JSON.stringify(made)); }
+  return out;
+});
+handle('marked:write', async (course: string, assignment: string, className: string, student_id: string) => {
+  const { def, made, finished } = await markedState(course, assignment, className); const row = finished.find(r => r.student_id === student_id); if (!row) return;
+  const m = await markedInput(course, assignment, className, student_id, def, row.segments[assignment].points); if (!m) return;
+  let pdf: Uint8Array; try { pdf = await buildMarkedPdf(await fs.readFile(m.file), m.input); } catch (e: any) { throw new Error(`Couldn't make the marked PDF for ${student_id}: ${e?.message ?? e}`); }
+  await atomicWrite(markedFile(course, assignment, className, student_id), pdf);
+  await atomicWrite(madeFile(course, assignment, className), JSON.stringify({ ...made, [student_id]: m.id }));
+});
+handle('marked:count', async (course: string, assignment: string, className: string) => (await listDir(markedDir(course, assignment, className))).filter(f => /_marked\.pdf$/i.test(f)).length);
+handle('marked:open', async (course: string, assignment: string, className: string) => { const err = await shell.openPath(markedDir(course, assignment, className)); if (err) throw new Error(err); });
 
 // PDFs. className '' reads from the assignment folder itself (key.pdf).
 handle('pdf:list', (course: string, assignment: string, className: string) => listDir(path.join(assignmentDir(course, assignment), className)));
