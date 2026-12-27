@@ -1,5 +1,5 @@
 // Wording for the two things a user may need help with: a file that can't be changed, and reporting a problem.
-const ISSUES = 'https://github.com/kyle1698/gradingApp/issues/new';
+const ISSUES = 'https://github.com/kyle1698/GradingDesk/issues/new';
 
 export const isLocked = (e: any): boolean => ['EBUSY', 'EPERM', 'EACCES'].includes(e?.code);
 // Windows refuses to replace a file that's open elsewhere, which is what happens when the gradebook is open in Excel.

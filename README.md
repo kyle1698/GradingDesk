@@ -4,7 +4,7 @@
 
 ## Install
 
-Download the installer for Windows or Mac from [Releases](https://github.com/kyle1698/gradingApp/releases), and follow the steps there to get past the "unknown developer" warning. Found a problem? Use *Help > Report a problem on GitHub*.
+Download the installer for Windows or Mac from [Releases](https://github.com/kyle1698/GradingDesk/releases), and follow the steps there to get past the "unknown developer" warning. Found a problem? Use *Help > Report a problem on GitHub*.
 
 ## Run from source
 

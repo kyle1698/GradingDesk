@@ -17,4 +17,4 @@ The warnings appear because this test version isn't signed with a paid certifica
 
 In the app: *Help > Report a problem on GitHub*. You need a free GitHub account. Reports are public, so leave out student names, work and grades, and screenshots that show them. The app itself never sends anything.
 
-How to use it: see the [README](https://github.com/kyle1698/gradingApp#use).
+How to use it: see the [README](https://github.com/kyle1698/GradingDesk#use).

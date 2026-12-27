@@ -13,16 +13,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kyle1698/gradingApp.git"
+    "url": "git+https://github.com/kyle1698/GradingDesk.git"
   },
   "keywords": [],
   "author": "GradingDesk",
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/kyle1698/gradingApp/issues"
+    "url": "https://github.com/kyle1698/GradingDesk/issues"
   },
-  "homepage": "https://github.com/kyle1698/gradingApp#readme",
+  "homepage": "https://github.com/kyle1698/GradingDesk#readme",
   "dependencies": {
     "pdf-lib": "^1.17.1"
   },
