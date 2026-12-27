@@ -12,6 +12,10 @@ describe('curves', () => {
     expect(curve({ kind: 'average', amount: 75 })).toEqual([58.5, 80.5, 72.5, 88.5]); expect(curve({ kind: 'average', amount: 75, perClass: true })).toEqual([64, 86, 67, 83]);
     expect(curve({ kind: 'top' })).toEqual([62.5, 90, 80, 100]); expect(curve({ kind: 'top', perClass: true })).toEqual([69.44, 100, 80, 100]);
   });
+  it('adding until the top score is 100% gives everyone the same points', () => {
+    expect(curve({ kind: 'topAdd' })).toEqual([70, 92, 84, 100]); expect(curve({ kind: 'topAdd', perClass: true })).toEqual([78, 100, 84, 100]); expect(curve({ kind: 'topAdd', classes: ['p2'] })).toEqual([78, 100, null, null]);
+    expect(curve({ kind: 'topAdd' }, [{ className: 'a', percent: 104 }, { className: 'a', percent: 60 }])).toEqual([104, 60]); expect(curveProblem({ kind: 'topAdd' })).toBeNull();
+  });
   it('stops at 100% unless allowed, and keeps extra credit that was earned', () => {
     const s = [90, 98, 104].map(percent => ({ className: 'a', percent }));
     expect(curve({ kind: 'add', amount: 5 }, s)).toEqual([95, 100, 104]); expect(curve({ kind: 'add', amount: 5, over100: true }, s)).toEqual([95, 103, 109]);

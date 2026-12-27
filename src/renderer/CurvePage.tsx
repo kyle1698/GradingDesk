@@ -1,7 +1,7 @@
 // The distribution page: charts for one assignment or for final grades, with a curve to try out.
 // A curve being edited is only a preview until Apply saves it in the course's grade settings.
 import { useState } from 'react';
-import { curveProblem, curveScores, type Curve, type CurveKind } from '../core/curve';
+import { curveProblem, curveScores, needsAmount, type Curve, type CurveKind } from '../core/curve';
 import { mean, percentOf, type AssignmentInfo, type GradebookView } from '../core/finalGrades';
 import { parsePoints } from '../core/gradebook';
 import { Distribution, type Group } from './Distribution';
@@ -20,8 +20,8 @@ function CurveView({ data, a, classes, shown, onCurve, saved }: Props & { saved:
   const [picked, setPicked] = useState(saved?.classes ?? classes); const [perClass, setPerClass] = useState(saved?.perClass ?? false); const [over100, setOver100] = useState(saved?.over100 ?? false);
   const several = classes.filter(c => picked.includes(c)).length > 1;
   const draft: Curve | null = kind ? {
-    kind, ...(kind !== 'top' && { amount: parsePoints(amount.trim()) ?? NaN }), ...(classes.some(c => !picked.includes(c)) && { classes: classes.filter(c => picked.includes(c)) }),
-    ...(kind !== 'add' && several && perClass && { perClass }), ...(kind !== 'top' && over100 && { over100 }),
+    kind, ...(needsAmount(kind) && { amount: parsePoints(amount.trim()) ?? NaN }), ...(classes.some(c => !picked.includes(c)) && { classes: classes.filter(c => picked.includes(c)) }),
+    ...(kind !== 'add' && several && perClass && { perClass }), ...(needsAmount(kind) && over100 && { over100 }),
   } : null;
   const problem = draft && curveProblem(draft), curve = problem ? null : draft, changed = JSON.stringify(draft) !== JSON.stringify(saved);
 
@@ -39,12 +39,12 @@ function CurveView({ data, a, classes, shown, onCurve, saved }: Props & { saved:
 
   return <>
     <form className="bar-row curve-bar" onSubmit={e => { e.preventDefault(); if (changed && !problem && !cannotSave) void onCurve(a?.name ?? null, draft); }}>
-      <label>Curve <select aria-label="Curve" value={kind} onChange={e => setKind(e.target.value as CurveKind | '')}><option value="">None</option><option value="add">Add to every score</option><option value="top">Scale the top score to 100%</option><option value="average">Raise the average</option></select></label>
-      {(kind === 'add' || kind === 'average') && <label>{kind === 'add' ? 'by' : 'to'} <input className="weight" inputMode="decimal" aria-label="Curve amount" value={amount} onChange={e => setAmount(e.target.value)} /> %</label>}
+      <label>Curve <select aria-label="Curve" value={kind} onChange={e => setKind(e.target.value as CurveKind | '')}><option value="">None</option><option value="topAdd">Add points until the top score is 100%</option><option value="top">Multiply until the top score is 100%</option><option value="add">Add a set amount</option><option value="average">Raise the average</option></select></label>
+      {kind && needsAmount(kind) && <label>{kind === 'add' ? 'by' : 'to'} <input className="weight" inputMode="decimal" aria-label="Curve amount" value={amount} onChange={e => setAmount(e.target.value)} /> %</label>}
       {kind === 'add' && curve && a?.max && <span className="muted">({Math.round(a.max * curve.amount!) / 100} of {a.max} points)</span>}
       {kind && classes.length > 1 && <span className="checks">{classes.map(c => <label key={c}><input type="checkbox" checked={picked.includes(c)} onChange={e => setPicked(p => e.target.checked ? [...p, c] : p.filter(x => x !== c))} /> {c}</label>)}</span>}
       {kind && kind !== 'add' && several && <label><input type="checkbox" checked={perClass} onChange={e => setPerClass(e.target.checked)} /> Work out separately for each class</label>}
-      {kind && kind !== 'top' && <label><input type="checkbox" checked={over100} onChange={e => setOver100(e.target.checked)} /> Allow curved grades to exceed 100%</label>}
+      {kind && needsAmount(kind) && <label><input type="checkbox" checked={over100} onChange={e => setOver100(e.target.checked)} /> Allow curved grades to exceed 100%</label>}
       {(changed || kind) && <button className="primary" disabled={!changed || !!problem || cannotSave}>Apply</button>}
       <span className="muted">{status}{short.length > 0 && ` ${short.join(', ')}, because grades stop at 100%.`}</span>
     </form>
