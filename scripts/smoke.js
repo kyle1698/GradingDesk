@@ -60,7 +60,7 @@ async function run(w) {
   await step('screens open', async () => {
     w.webContents.reload(); await wait(1500);
     for (const name of ['Math 101', 'Block A', 'HW 1']) { await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent === ${JSON.stringify(name)})`, name); await click(name); }
-    await until(`/Ready/.test(document.querySelector('.assignment-bar')?.innerText ?? '')`, 'a ready key'); await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent.startsWith('001'))`, 'the student'); await click('001');
+    await until(`/Valid/.test(document.querySelector('.assignment-bar')?.innerText ?? '')`, 'a valid key'); await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent.startsWith('001'))`, 'the student'); await click('001');
     await until(`document.querySelectorAll('.viewer canvas').length >= 2`, 'the student and key pages'); await wait(500);
     const shot = process.env.SMOKE_SHOT || path.join(os.tmpdir(), 'smoke.png'); fs.writeFileSync(shot, (await w.webContents.capturePage()).toPNG()); console.log('screenshot', shot);
   });

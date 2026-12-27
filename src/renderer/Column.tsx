@@ -1,4 +1,6 @@
 // One navigator column. Leave out onNew, onRename or onDelete to hide that control.
+import { validateName } from '../core/names';
+import { Why, bad } from './Why';
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 type RowAction = { label: string; className?: string; onClick: (name: string) => void };
 type Props = {
@@ -13,14 +15,15 @@ export function Column({ title, items, selected, width, colRef, onSelect, newLab
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => { list.current?.querySelector('li.sel')?.scrollIntoView({ block: 'nearest' }); }, [selected]);
   const startRename = (name: string) => { if (!onRename) return; setEditing(name); setEditDraft(name); setMenu(null); };
-  const commitRename = (name: string) => { const to = editDraft.trim(); setEditing(null); if (to && to !== name) onRename?.(name, to); };
+  const renameProblem = (name: string) => { const to = editDraft.trim(); return !to || to === name ? null : items.some(i => i !== name && i.toLowerCase() === to.toLowerCase()) ? `${to} already exists.` : validateName(to); };
+  const commitRename = (name: string) => { const to = editDraft.trim(); if (renameProblem(name)) return; setEditing(null); if (to && to !== name) onRename?.(name, to); };
   return <div className="nav-col" ref={colRef} style={{ flex: `0 0 ${width}px` }}>
     <div className="col-head">{title} <span className="badge">{items.length}</span>{headExtra}</div>
     <ul className="col-list" ref={list}>{!items.length && empty && <li className="empty">{empty}</li>}{items.map(n => {
       const action = rowAction?.(n);
       return <li key={n} className={`${n === selected ? 'sel' : ''}${greyed?.has(n) ? ' greyed' : ''}${bulk?.has(n) ? ' bulk' : ''}`}>
         {editing === n
-          ? <input autoFocus value={editDraft} onChange={e => setEditDraft(e.target.value)} onBlur={() => commitRename(n)} onKeyDown={e => { if (e.key === 'Enter') commitRename(n); if (e.key === 'Escape') setEditing(null); }} />
+          ? <span className="rename"><input autoFocus className={bad(renameProblem(n))} value={editDraft} onChange={e => setEditDraft(e.target.value)} onBlur={() => renameProblem(n) ? setEditing(null) : commitRename(n)} onKeyDown={e => { if (e.key === 'Enter') commitRename(n); if (e.key === 'Escape') setEditing(null); }} /><Why text={renameProblem(n)} /></span>
           : <button className="row-btn" onClick={e => onSelect(n, e)} onDoubleClick={() => startRename(n)}>{label ? label(n) : n}</button>}
         {badge?.(n)}
         {action && <button className={`icon-btn ${action.className ?? ''}`} aria-label={`${action.label} ${n}`} onClick={() => action.onClick(n)}>{action.label}</button>}

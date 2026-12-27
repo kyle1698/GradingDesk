@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { parseCsv, toCsv } from '../src/core/csv';
 import { parseManifest, matchPdfs, sharedIds } from '../src/core/manifest';
 import { validateName } from '../src/core/names';
-import { validateRegion, missingKeyQuestions } from '../src/core/regions';
+import { adjustRegion, freshQuestions, missingKeyQuestions, questionsWithoutBox, validateRegion } from '../src/core/regions';
 import { parsePoints } from '../src/core/gradebook';
 import { usableWindowState } from '../src/core/windowState';
 import { planSubmissions } from '../src/core/submissions';
@@ -253,5 +253,22 @@ describe('class lists and the gradebook', () => {
   it('a whole class marked N/A by an older version is given its work; one late student is not', () => {
     const { book: b } = applyManifestReplace(book(), 'A', [], list('1', '2')); expect(has(b, '1')).toBe(false); syncClass(b, 'A', list('1', '2'), ['h1']); expect(has(b, '1')).toBe(true);
     const late = applyManifestReplace(linkClass(book(), 'h1', 'A', list('1')), 'A', list('1'), list('1', '2')).book; syncClass(late, 'A', list('1', '2'), ['h1']); expect(has(late, '2')).toBe(false);
+  });
+});
+
+describe('questions without a box', () => {
+  it('are allowed in key.json, but half a box is not', () => {
+    const ok = validateAnswerKey({ questions: [...freshQuestions(2), { ...qs[0], id: 'q3' }], maxPoints: { q1: 5 } }); expect(questionsWithoutBox(ok.questions)).toEqual(['q1', 'q2']); expect(missingKeyQuestions(ok.questions, 0)).toHaveLength(1);
+    expect(() => validateAnswerKey({ questions: [{ id: 'q1', page: 1 }], maxPoints: {} })).toThrow(/not both/); expect(() => validateAnswerKey({ questions: [{ id: 'q1', region: qs[0].region }], maxPoints: {} })).toThrow(/not both/); expect(() => validateAnswerKey({ questions: [{ id: 'q1', page: 1, region: null }], maxPoints: {} })).toThrow();
+  });
+  it('starting the table over keeps points and asks for a recheck; fewer questions loses only the rest', () => {
+    const b = linkClass(addAssignment(emptyBook(), 'h1', qs, key), 'h1', 'A', [{ student_id: '1', name: 'Ann' }]); upsertGrade(b, 'A', '1', 'h1', { q1: '4', q2: '5' }, qs, key);
+    applyKey(b, 'h1', freshQuestions(2), key); expect(b.rows[0].segments.h1).toMatchObject({ points: { q1: '4', q2: '5' }, recheck: ['q1', 'q2'] }); expect(pointsLost(b, 'h1', freshQuestions(1))).toEqual({ ids: ['q2'], students: 1 });
+  });
+  it('a box moves and resizes, but stays on the page and never vanishes', () => {
+    const r = { x: .2, y: .2, width: .4, height: .2 }, near = (a: object, b: Record<string, number>) => { for (const [k, v] of Object.entries(b)) expect((a as any)[k]).toBeCloseTo(v, 9); };
+    near(adjustRegion(r, 'move', .1, -.1), { x: .3, y: .1, width: .4, height: .2 }); near(adjustRegion(r, 'move', 5, 5), { x: .6, y: .8, width: .4, height: .2 });
+    near(adjustRegion(r, 'nw', -.1, .1), { x: .1, y: .3, width: .5, height: .1 }); near(adjustRegion(r, 'e', .1, .9), { x: .2, y: .2, width: .5, height: .2 }); near(adjustRegion(r, 'w', 9, 0), { x: .59, width: .01 });
+    for (const h of ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw', 'move']) for (const d of [-3, -.1234567, .0371, 3]) expect(validateRegion(adjustRegion(r, h, d, -d))).toBeNull();
   });
 });

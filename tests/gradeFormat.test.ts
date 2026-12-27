@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatProblem, isTotalPoints, setCurve, totalPoints, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../src/core/gradeFormat';
+import { formatProblem, formatProblems, isTotalPoints, setCurve, totalPoints, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../src/core/gradeFormat';
 
 const weighted: GradeFormat = { sections: [{ name: 'Homework', weight: 40, combine: 'percentages' }, { name: 'Tests', weight: 60, combine: 'points' }], assignments: { hw1: { section: 'Homework' } } };
 const weights = (...w: number[]) => formatProblem({ sections: w.map((weight, i) => ({ name: `s${i}`, weight, combine: 'points' })), assignments: {} });
@@ -31,4 +31,10 @@ describe('grade format', () => {
     expect(validateGradeFormat(JSON.parse(JSON.stringify(weighted)))).toEqual(weighted);
     for (const bad of [null, {}, { sections: [], assignments: {} }, { ...weighted, sections: [{ name: 'A', weight: '100', combine: 'points' }] }, { ...weighted, assignments: { hw1: { section: 'Gone' } } }, { ...weighted, finalCurve: { kind: 'magic' } }, { ...weighted, assignments: { hw1: { section: 'Homework', curve: { kind: 'average', amount: -5 } } } }]) expect(() => validateGradeFormat(bad)).toThrow(/Invalid grade format/);
   });
+});
+
+it('says which section or assignment each problem is in', () => {
+  const at = (names: string[], w: number[], assignments = {}) => formatProblems({ sections: names.map((name, i) => ({ name, weight: w[i], combine: 'points' as const })), assignments }).map(p => [p.section, p.field ?? p.assignment, !!p.missing]);
+  expect(at(['Tests', 'tests '], [50, 50])).toEqual([[1, 'name', false]]); expect(at(['A', ''], [50, NaN])).toEqual([[1, 'name', true], [1, 'weight', false]]);
+  expect(at(['A', 'B'], [50, 40])).toEqual([[undefined, 'total', false]]); expect(at(['A'], [100], { hw1: { section: 'B' } })).toEqual([[undefined, 'hw1', true]]); expect(at(['A'], [100])).toEqual([]);
 });

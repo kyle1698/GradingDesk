@@ -5,7 +5,7 @@ export function validateAnswerKey(doc: unknown): { questions: Question[]; key: K
   const d = doc as AnswerKey | null;
   if (!d || typeof d !== 'object' || !Array.isArray(d.questions) || !d.maxPoints || typeof d.maxPoints !== 'object' || Array.isArray(d.maxPoints))
     throw new Error('Invalid key.json: expected { questions: [...], maxPoints: {...} }.');
-  if (d.questions.some(q => !q || typeof q !== 'object' || typeof q.id !== 'string' || !q.region)) throw new Error('Invalid key.json: every question needs an id, page and region.');
+  if (d.questions.some(q => !q || typeof q !== 'object' || typeof q.id !== 'string' || q.region === null)) throw new Error('Invalid key.json: every question needs an id, and a page and region once its box is drawn.');
   const errs = validateQuestions(d.questions);
   if (errs.length) throw new Error(`Invalid key.json: ${errs.join('; ')}`);
   const ids = new Set(d.questions.map(q => q.id));

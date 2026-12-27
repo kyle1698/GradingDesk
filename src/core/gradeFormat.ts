@@ -13,20 +13,24 @@ export const totalPoints = (assignments: string[], old?: GradeFormat | null): Gr
 export const isTotalPoints = (f: GradeFormat): boolean => f.sections.length === 1 && f.sections[0].combine === 'points';
 
 // The first thing wrong with a format, in words for the teacher, or null.
-export function formatProblem(f: GradeFormat): string | null {
-  if (!f.sections.length) return 'Add at least one section.';
-  const seen = new Set<string>();
-  for (const s of f.sections) {
-    if (!s.name.trim()) return 'Every section needs a name.';
-    if (seen.has(s.name.trim().toLowerCase())) return `Two sections are named ${s.name}.`;
-    seen.add(s.name.trim().toLowerCase());
-    if (!Number.isFinite(s.weight) || s.weight <= 0) return `${s.name} needs a weight above 0.`;
-  }
+// What's wrong with a format, and where: a section by its position, or an assignment. `missing` means not filled in yet, rather than wrong.
+export interface FormatProblem { message: string; missing?: boolean; section?: number; field?: 'name' | 'weight' | 'total'; assignment?: string }
+export function formatProblems(f: GradeFormat): FormatProblem[] {
+  if (!f.sections.length) return [{ message: 'Add at least one section.', missing: true }];
+  const out: FormatProblem[] = [], seen = new Set<string>();
+  f.sections.forEach((s, section) => {
+    const name = s.name.trim();
+    if (!name) out.push({ section, field: 'name', missing: true, message: 'Every section needs a name.' });
+    else if (seen.has(name.toLowerCase())) out.push({ section, field: 'name', message: `Two sections are named ${name}.` });
+    seen.add(name.toLowerCase());
+    if (!Number.isFinite(s.weight) || s.weight <= 0) out.push({ section, field: 'weight', message: `${name || 'Every section'} needs a weight above 0.` });
+  });
   const total = f.sections.reduce((sum, s) => sum + s.weight, 0);
-  if (Math.abs(total - 100) > 0.011) return `Weights add up to ${Math.round(total * 100) / 100}%, not 100%.`; // lets three sections at 33.33 through
-  const lost = Object.entries(f.assignments).find(([, a]) => !f.sections.some(s => s.name === a.section));
-  return lost ? `Pick a section for ${lost[0]}.` : null;
+  if (!out.some(p => p.field === 'weight') && Math.abs(total - 100) > 0.011) out.push({ field: 'total', message: `Weights add up to ${Math.round(total * 100) / 100}%, not 100%.` }); // lets three sections at 33.33 through
+  for (const [assignment, a] of Object.entries(f.assignments)) if (!f.sections.some(s => s.name === a.section)) out.push({ assignment, missing: true, message: `Pick a section for ${assignment}.` });
+  return out;
 }
+export const formatProblem = (f: GradeFormat): string | null => formatProblems(f)[0]?.message ?? null;
 // Assignments in name order (hw2 before hw10), or grouped by section in the order of the sections. Ones without a section go last.
 export function sortAssignments(names: string[], f: GradeFormat | null, by: 'name' | 'section'): string[] {
   const place = (a: string) => { const i = f ? f.sections.findIndex(s => s.name === f.assignments[a]?.section) : -1; return i < 0 ? Infinity : i; };

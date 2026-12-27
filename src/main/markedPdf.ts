@@ -3,6 +3,7 @@
 import { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, moveTo, lineTo, stroke, setLineWidth, setLineCap, setLineJoin, setStrokingColor, LineCapStyle, LineJoinStyle, type PDFPage, type PDFFont } from 'pdf-lib';
 import { locate, placer, type PageFit } from '../core/align';
 import { PEN_WIDTH, type Stroke } from '../core/marks';
+import { isDrawn } from '../core/regions';
 import type { KeyDoc, Question } from '../core/types';
 
 export interface MarkedInput { questions: Question[]; key: KeyDoc; points: Record<string, string>; fits: (PageFit | null)[]; strokes: Stroke[] }
@@ -35,6 +36,7 @@ export async function buildMarkedPdf(original: Uint8Array, { questions, key, poi
     page.pushOperators(pushGraphicsState(), setStrokingColor(RED), setLineWidth(PEN_WIDTH * width), setLineCap(LineCapStyle.Round), setLineJoin(LineJoinStyle.Round), moveTo(...pts[0]), ...pts.slice(1).map(p => lineTo(...p)), stroke(), popGraphicsState());
   }
   for (const q of questions) {
+    if (!isDrawn(q)) throw new Error(`${q.id} has no box on the key.`);
     const text = `${points[q.id]}/${key.maxPoints[q.id]}`, fit = fits[q.page - 1], page = pages[q.page - 1];
     if (!page || !fit || !locate(fit, q.region).sure) { const n = Math.min(q.page, pages.length) - 1; unplaced.set(n, [...(unplaced.get(n) ?? []), `${q.id}: ${text}`]); continue; }
     const place = placer(fit), { at, width } = displayMap(page), { x, y, width: w } = q.region;

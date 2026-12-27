@@ -17,7 +17,7 @@ import { validateAnswerKey } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
 import { setCurve, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
-import { questionsWithoutPoints } from '../core/regions';
+import { questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
 import { isLocked, lockedMessage } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
@@ -419,7 +419,7 @@ handle('grade:list', async (course: string, assignment: string, className: strin
 });
 handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>, marks?: unknown, confirmed?: string) => {
   const book = await loadBook(course); const def = book.defs[assignment];
-  if (!def?.questions.length) throw new Error('Draw the question boxes before grading.');
+  if (!def?.questions.length || questionsWithoutBox(def.questions).length) throw new Error('Draw the question boxes before grading.');
   const allowOverride = !!(await submissionFile(course, assignment, className, student_id)); // a PDF makes an N/A (late) student gradable
   upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride, confirmed });
   if (marks !== undefined) await atomicWrite(marksFile(course, assignment, className, student_id), JSON.stringify({ strokes: validateMarks({ strokes: marks }) }));
@@ -506,7 +506,7 @@ handle('marks:read', readMarks);
 // What a marked PDF was made from, so it's rewritten when the points, key, marks or scan change, and only then.
 const madeFile = (course: string, assignment: string, className: string) => path.join(markedDir(course, assignment, className), '.made.json');
 async function markedState(course: string, assignment: string, className: string) {
-  const book = await loadBook(course), def = book.defs[assignment], keyDone = def.questions.length > 0 && !questionsWithoutPoints(def.questions, def.key.maxPoints).length;
+  const book = await loadBook(course), def = book.defs[assignment], keyDone = def.questions.length > 0 && !questionsWithoutBox(def.questions).length && !questionsWithoutPoints(def.questions, def.key.maxPoints).length;
   let made: Record<string, string> = {}; const text = await ifMissing(fs.readFile(madeFile(course, assignment, className), 'utf8'), '{}');
   try { made = JSON.parse(text); } catch (e) { console.warn('The list of finished marked PDFs was damaged; they will all be rewritten.', e); }
   return { def, made, finished: keyDone ? book.rows.filter(r => r.class === className && !r.segments[assignment]?.recheck.length && gradedQuestions(r.segments[assignment], def.questions) === def.questions.length) : [] };
