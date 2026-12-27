@@ -143,6 +143,13 @@ export function applyManifestReplace(book: CourseBook, className: string, oldEnt
   assertNoDup(book);
   return { book, added, removed, renamed };
 }
+// Any change to the key flags everyone already graded, so their points get another look.
+export function flagGraded(book: CourseBook, assignment: string): boolean {
+  assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
+  const graded = book.rows.filter(r => hasPoints(r.segments[assignment])); for (const r of graded) r.segments[assignment].stale = true;
+  return graded.length > 0;
+}
+export const sameKey = (a: AssignmentDef, b: AssignmentDef): boolean => JSON.stringify(a.questions) === JSON.stringify(b.questions) && b.questions.every(q => a.key.maxPoints[q.id] === b.key.maxPoints[q.id]);
 export function resetAssignmentGrades(book: CourseBook, assignment: string): CourseBook {
   assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
   for (const r of book.rows) { const s = r.segments[assignment]; if (s) { s.points = {}; s.stale = false; } }

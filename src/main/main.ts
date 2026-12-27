@@ -7,7 +7,7 @@ import { constants, existsSync, readFileSync, writeFileSync, promises as fs } fr
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, sameKey, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import { ALIGN_VERSION, type PageFit } from '../core/align';
 import { validateMarks, type Stroke } from '../core/marks';
@@ -113,9 +113,7 @@ async function saveKey(course: string, assignment: string, doc: unknown, opts: {
   if (ids(old) !== ids(questions)) {
     if (gradedCount(book, assignment) && !opts.resetGrades) throw new Error('adding/removing questions will reset all grades for this assignment');
     resetAssignmentGrades(book, assignment);
-  } else if (JSON.stringify(old) !== JSON.stringify(questions)) {
-    for (const r of book.rows) if (hasPoints(r.segments[assignment])) r.segments[assignment].stale = true;
-  }
+  } else if (book.defs[assignment] && !sameKey(book.defs[assignment], { questions, key })) flagGraded(book, assignment);
   recomputeAssignment(book, assignment, questions, key);
   const csv = await bookText(course, book); // can throw, so do it before writing anything
   const doc2: AnswerKey = { questions, maxPoints: key.maxPoints };
@@ -245,7 +243,7 @@ handle('assignment:linked', async (course: string, assignment: string) => {
     const withPdf = new Set(matchPdfs(entries, await listDir(path.join(assignmentDir(course, assignment), name))).matched.map(m => m.entry.student_id));
     const segs = new Map(book.rows.filter(r => r.class === name).map(r => [r.student_id, r.segments[assignment]]));
     const given = entries.filter(e => segs.get(e.student_id)?.present || withPdf.has(e.student_id));
-    const done = questions.length ? given.filter(e => gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
+    const done = questions.length ? given.filter(e => !segs.get(e.student_id)?.stale && gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
     out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length });
   }
   return out;
@@ -270,9 +268,14 @@ handle('assignment:unlink', async (course: string, assignment: string, className
 
 // Key: key.pdf plus key.json (question boxes and max points)
 handle('key:save', (course: string, assignment: string, doc: AnswerKey, opts?: { resetGrades?: boolean }) => saveKey(course, assignment, doc, opts));
+async function replaceKeyPdf(src: string, course: string, assignment: string) {
+  const dest = path.join(assignmentDir(course, assignment), 'key.pdf'), old = await ifMissing<Buffer | null>(fs.readFile(dest), null);
+  if (old?.equals(await fs.readFile(src))) return;
+  if (old) { const book = await loadBook(course); if (flagGraded(book, assignment)) await saveBook(course, book); } // first, so a failed copy can't leave grades unflagged
+  await atomicCopy(src, dest);
+}
 handle('key:upload-pdf', async (src: string, course: string, assignment: string) => {
-  await assertDir(assignmentDir(course, assignment), 'Assignment');
-  await atomicCopy(src, path.join(assignmentDir(course, assignment), 'key.pdf'));
+  await assertDir(assignmentDir(course, assignment), 'Assignment'); await replaceKeyPdf(src, course, assignment);
 });
 // An exported key is a plain folder holding key.pdf and key.json.
 ipcMain.handle('key:export', async (_e, course: string, assignment: string) => {
@@ -292,7 +295,7 @@ handle('key:import', async (course: string, assignment: string, dir: string, opt
   const def = await readKey(dir);
   if (!def || !existsSync(path.join(dir, 'key.pdf'))) throw new Error(`No key found in ${dir}. Pick a folder that contains key.pdf and key.json.`);
   await saveKey(course, assignment, { questions: def.questions, maxPoints: def.key.maxPoints }, opts);
-  await atomicCopy(path.join(dir, 'key.pdf'), path.join(assignmentDir(course, assignment), 'key.pdf'));
+  await replaceKeyPdf(path.join(dir, 'key.pdf'), course, assignment);
 });
 
 // Classes

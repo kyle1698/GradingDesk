@@ -11,7 +11,7 @@ import { Column } from './Column';
 import { KeyPage } from './KeyPage';
 import { parsePoints } from '../core/gradebook';
 import { matchPdfs } from '../core/manifest';
-import { validateRegion, missingKeyQuestions, questionsWithoutPoints } from '../core/regions';
+import { inOrder, validateRegion, missingKeyQuestions, questionsWithoutPoints } from '../core/regions';
 import { gradedQuestions, pointsEarned, type Segment } from '../core/courseGradebook';
 import type { PickedFile, Submission } from '../core/submissions';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question, Region } from '../core/types';
@@ -60,6 +60,8 @@ export default function App() {
   const [issues, setIssues] = useState<string[]>([]); const [shared, setShared] = useState<{ classes: string[]; ids: string[] }[]>([]);
   const { layout, navRef, colRef, reset: resetLayout, dragHeight, dragColumn } = useLayout();
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
+  // What dragging on the key does: 'add' draws new questions until turned off, { id } replaces that question's box once.
+  const [drawMode, setDrawMode] = useState<'add' | { id: string } | null>(null);
   const [tool, setTool] = useState<Tool>('pen'); const [markedCount, setMarkedCount] = useState(0);
   const [aligning, setAligning] = useState(''); const [aligner] = useState(() => new Aligner(invoke, setAligning)); const [opening, setOpening] = useState('');
   // Each load takes a number; a slower, older load sees a newer number and drops its result.
@@ -72,15 +74,18 @@ export default function App() {
   // Key autosave: debounced, one at a time. A change that would erase grades is held for confirmation.
   const pendingSave = useRef<KeySave | null>(null); const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined); const saving = useRef<Promise<boolean>>(Promise.resolve(true));
   const writeKey = async (s: KeySave): Promise<boolean> => {
-    try { await invoke('key:save', s.course, s.assignment, s.doc); setSaveState('Saved'); setHeld(null); return true; }
+    try { await invoke('key:save', s.course, s.assignment, s.doc); setSaveState('Saved'); setHeld(null); }
     catch (e) { if (needsReset(e)) { setHeld(s); setSaveState('Not saved yet'); } else { setSaveState('Save failed'); note([errorText(e)]); } return false; }
+    if (s.course === course && s.assignment === assignment) await attempt(refreshLinks); // a key change can flag graded students
+    return true;
   };
   const flushSave = () => {
     clearTimeout(saveTimer.current); const s = pendingSave.current; pendingSave.current = null;
     if (s) saving.current = saving.current.then(() => writeKey(s));
     return saving.current;
   };
-  const editKey = (qs: Question[], k: KeyDoc) => {
+  const editKey = (unsorted: Question[], k: KeyDoc) => {
+    const qs = inOrder(unsorted);
     setQuestions(qs); setKey(k); setSaveState('Saving…');
     pendingSave.current = { course, assignment, doc: { questions: qs, maxPoints: k.maxPoints } };
     clearTimeout(saveTimer.current); saveTimer.current = setTimeout(flushSave, 300);
@@ -100,7 +105,7 @@ export default function App() {
   // A finished key (boxes that all have points) opens collapsed, unless the caller is in the middle of editing it.
   const loadAssignment = async (c: string, a: string, editing = false) => {
     const id = ++assignmentLoad.current;
-    closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); setSaveState(''); setGradeStatus('');
+    closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); setDrawMode(null); setSaveState(''); setGradeStatus('');
     setQuestions([]); setKey({ maxPoints: {} }); setHasKeyPdf(false); setKeyImgs([]); setKeyPages(0); setGradedCount(0); setLinked([]);
     if (!c || !a) return;
     const { r, show } = await loadCounts(c, a);
@@ -197,13 +202,21 @@ export default function App() {
     await loadAssignment(course, assignment, true);
     if (clear) editKey([], { maxPoints: {} }); else note(missingKeyQuestions(questions, pages));
   });
-  const addQuestion = (page: number, region: Region) => {
+  const adding = drawMode === 'add' || (!drawMode && !questions.length); // a new key starts out adding
+  const redrawing = drawMode && drawMode !== 'add' ? drawMode.id : '';
+  let nextNumber = 1; while (questions.some(q => q.id === `q${nextNumber}`)) nextNumber++;
+  const nextId = `q${nextNumber}`;
+  const drawRegion = (page: number, region: Region) => {
     const err = validateRegion(region); if (err) { note([err]); return; }
-    let n = 1; while (questions.some(q => q.id === `q${n}`)) n++;
-    const qs = [...questions, { id: `q${n}`, page, region }];
-    editKey(qs, key); // points start empty so a forgotten one is obvious
+    if (redrawing) { editKey(questions.map(q => q.id === redrawing ? { ...q, page, region } : q), key); setDrawMode(null); return; }
+    setDrawMode('add');
+    editKey([...questions, { id: nextId, page, region }], key); // points start empty so a forgotten one is obvious
   };
-  const removeQuestion = (id: string) => { const { [id]: _, ...maxPoints } = key.maxPoints; editKey(questions.filter(q => q.id !== id), { maxPoints }); };
+  const startRedraw = (id: string) => {
+    if (redrawing === id) { setDrawMode(null); return; }
+    setDrawMode({ id }); document.querySelector(`[data-question="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
+  };
+  const removeQuestion = (id: string) => { if (redrawing === id) setDrawMode(null); const { [id]: _, ...maxPoints } = key.maxPoints; editKey(questions.filter(q => q.id !== id), { maxPoints }); };
   const commitMax = (id: string, input: HTMLInputElement) => {
     const old = key.maxPoints[id];
     if (isEmpty(input.value)) { if (old !== undefined) { const { [id]: _, ...maxPoints } = key.maxPoints; editKey(questions, { maxPoints }); } return; }
@@ -214,7 +227,7 @@ export default function App() {
   const saveKey = async () => {
     pendingSave.current ??= { course, assignment, doc: { questions, maxPoints: key.maxPoints } }; // retries an earlier failed save too
     if (!(await flushSave())) return;
-    if (noPoints.length) document.querySelector<HTMLInputElement>('.key-list input.needs')?.focus(); else { setKeyOpen(false); if (className && canGrade) await refreshMarked(className); }
+    if (noPoints.length) document.querySelector<HTMLInputElement>('.key-list input.needs')?.focus(); else { setKeyOpen(false); setDrawMode(null); if (className && canGrade) await refreshMarked(className); }
   };
   const confirmHeld = () => attempt(async () => {
     if (!held) return; await invoke('key:save', held.course, held.assignment, held.doc, { resetGrades: true });
@@ -436,7 +449,7 @@ export default function App() {
           {saveState && <span className="badge">{saveState === 'Saved' && !keyDone ? 'Draft saved' : saveState}</span>}</div>
         <div className="bar-row">
           <button onClick={uploadKey}>{hasKeyPdf ? 'Replace key PDF' : 'Upload key PDF'}</button>
-          <button disabled={!hasKeyPdf || (keyOpen && !grading)} onClick={() => change(async () => setKeyOpen(true))}>Edit key</button>
+          <button disabled={!hasKeyPdf || (keyOpen && !grading)} onClick={() => change(async () => { setDrawMode(null); setKeyOpen(true); })}>Edit key</button>
           <button onClick={importKey}>Import key</button>
           <button disabled={!hasKeyPdf || !keyDone} onClick={exportKey}>Export key</button></div>
       </div>
@@ -473,13 +486,21 @@ export default function App() {
       </section>}
       {assignment && !grading && keyOpen && hasKeyPdf && <section><h3>Key</h3>
         <div className="key-editor">
-          <div>{keyImgs.map((img, i) => <div key={i}>{keyPages > 1 && <h4>Page {i + 1} of {keyPages}</h4>}<KeyPage image={img} page={i + 1} questions={questions} onDraw={r => addQuestion(i + 1, r)} /></div>)}</div>
-          <div className="key-list"><p>Drag a box around each question.</p>
-            <ul>{questions.map(x => <li key={x.id}>{x.id}{keyPages > 1 && ` (page ${x.page})`} points: <input key={key.maxPoints[x.id]} className={key.maxPoints[x.id] === undefined ? 'needs' : ''} inputMode="decimal" defaultValue={key.maxPoints[x.id] ?? ''} onBlur={e => commitMax(x.id, e.currentTarget)} onKeyDown={e => { if (e.key !== 'Enter') return; const next = e.currentTarget.closest('li')?.nextElementSibling?.querySelector('input'); if (next) next.focus(); else e.currentTarget.blur(); }} /> <button aria-label={`Delete ${x.id}`} onClick={() => removeQuestion(x.id)}>Delete</button></li>)}</ul>
-            <p>{questions.length} question(s) · Total points {totalMax}</p>
-            <button className="primary" disabled={!questions.length} onClick={saveKey}>Save key</button>
-            {/* Below the button: above it, this line vanishing mid-click would move the button away from the mouse. */}
-            {noPoints.length > 0 && <p className="needs-note">Still need points: {noPoints.join(', ')}</p>}</div>
+          <div>{keyImgs.map((img, i) => <div key={i}>{keyPages > 1 && <h4>Page {i + 1} of {keyPages}</h4>}<KeyPage image={img} page={i + 1} questions={questions} drawing={adding || !!redrawing} redrawing={redrawing} onDraw={r => drawRegion(i + 1, r)} /></div>)}</div>
+          <div className="key-list">
+            <div className="bar-row"><button className={adding ? 'on' : ''} aria-pressed={adding} disabled={adding && !questions.length} onClick={() => setDrawMode(adding ? null : 'add')}>+ Add question</button>
+              <button className="primary" disabled={!questions.length} onClick={saveKey}>Save key</button></div>
+            <p>{redrawing ? `Drag the new box for ${redrawing}.` : adding ? `Drag a box around ${nextId}.` : 'Use Add question for a new box, or Redraw to change one.'}</p>
+            {noPoints.length > 0 && <p className="needs-note">Still need points: {noPoints.join(', ')}</p>}
+            {questions.length > 0 && <div className="key-table"><table>
+              <thead><tr><th>Question</th><th>Page</th><th>Points</th><th>Box</th><th /></tr></thead>
+              <tbody>{questions.map(x => <tr key={x.id} className={x.id === redrawing ? 'sel' : ''}><td>{x.id}</td><td>{x.page}</td>
+                <td><input key={key.maxPoints[x.id]} aria-label={`Points for ${x.id}`} className={key.maxPoints[x.id] === undefined ? 'needs' : ''} inputMode="decimal" defaultValue={key.maxPoints[x.id] ?? ''} onBlur={e => commitMax(x.id, e.currentTarget)} onKeyDown={e => { if (e.key !== 'Enter') return; const next = e.currentTarget.closest('tr')?.nextElementSibling?.querySelector('input'); if (next) next.focus(); else e.currentTarget.blur(); }} /></td>
+                <td><button aria-label={`Redraw ${x.id}`} className={x.id === redrawing ? 'on' : ''} onClick={() => startRedraw(x.id)}>{x.id === redrawing ? 'Cancel' : 'Redraw'}</button></td>
+                <td><button aria-label={`Delete ${x.id}`} onClick={() => removeQuestion(x.id)}>Delete</button></td></tr>)}</tbody>
+              <tfoot><tr><td>Total</td><td /><td>{totalMax}</td><td /><td /></tr></tfoot>
+            </table></div>}
+          </div>
         </div>
       </section>}
     </div>

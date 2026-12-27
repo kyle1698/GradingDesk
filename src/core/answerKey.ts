@@ -1,4 +1,4 @@
-import { validateQuestions } from './regions';
+import { inOrder, validateQuestions } from './regions';
 import type { AnswerKey, KeyDoc, Question } from './types';
 // Checks the contents of key.json: question boxes plus max points. Throws on anything malformed.
 export function validateAnswerKey(doc: unknown): { questions: Question[]; key: KeyDoc } {
@@ -13,5 +13,5 @@ export function validateAnswerKey(doc: unknown): { questions: Question[]; key: K
     if (!ids.has(qid)) throw new Error(`Invalid key.json: max points for unknown question ${qid}.`);
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`Invalid key.json: max points for ${qid} must be a non-negative number.`);
   }
-  return { questions: structuredClone(d.questions), key: { maxPoints: { ...d.maxPoints } } };
+  return { questions: inOrder(structuredClone(d.questions)), key: { maxPoints: { ...d.maxPoints } } };
 }

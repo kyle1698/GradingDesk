@@ -46,7 +46,7 @@ describe('workspace', () => {
   it('recents dedupe, cap 5, prune missing', () => { expect(updateRecents(['a','b'], 'A')).toEqual(['A','b']); expect(updateRecents(['1','2','3','4','5'], '6')).toHaveLength(5); expect(pruneRecents(['a','b'], p => p === 'a')).toEqual(['a']); });
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, type Defs } from '../src/core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, flagGraded, sameKey, type Defs } from '../src/core/courseGradebook';
 const defs: Defs = { hw1: { questions: qs, key } };
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
@@ -121,6 +121,17 @@ describe('courseGradebook', () => {
     expect(one.slice(3)).toEqual(['Missing', 'Missing', 'Missing', '20', 'Missing', '']); expect(two.slice(3)).toEqual(['', '', '', '20', '', '']); expect(three.slice(3, 5)).toEqual(['5', '']);
     const again = parseCourseGradebook(text, b.defs); expect(again.rows[0].segments.hw1).toEqual({ present: true, points: { q1: '', q2: '' }, stale: false });
     upsertGrade(again, 'A', '1', 'hw1', { q1: '1', q2: '2' }, qs, key); expect(parseCsv(serializeCourseGradebook(again, again.defs, () => false))[1].slice(3, 6)).toEqual(['1', '2', '3']);
+  });
+  it('questions are always in number order, however they were drawn', () => {
+    const at = (id: string) => ({ id, page: 1, region: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } });
+    expect(validateAnswerKey({ questions: ['q10', 'q2', 'q1'].map(at), maxPoints: {} }).questions.map(q => q.id)).toEqual(['q1', 'q2', 'q10']);
+  });
+  it('any key change counts as different and flags only graded students', () => {
+    const def = { questions: qs, key }; expect(sameKey(def, { questions: qs, key: { maxPoints: Object.fromEntries(Object.entries(key.maxPoints).reverse()) } })).toBe(true); // order doesn't matter
+    expect(sameKey(def, { questions: qs, key: { maxPoints: { ...key.maxPoints, q1: 99 } } })).toBe(false); expect(sameKey(def, { questions: qs, key: { maxPoints: { q1: 10 } } })).toBe(false);
+    expect(sameKey(def, { questions: qs.map(q => ({ ...q, region: { ...q.region, x: 0.01 } })), key })).toBe(false);
+    const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2'].map(student_id => ({ student_id, name: 'x' }))); expect(flagGraded(b, 'hw1')).toBe(false);
+    upsertGrade(b, 'A', '1', 'hw1', { q1: '1' }, qs, key); expect(flagGraded(b, 'hw1')).toBe(true); expect(b.rows.map(r => r.segments.hw1.stale)).toEqual([true, false]);
   });
   it('max follows the key and is blank until every question has points', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, { maxPoints: { q1: 10 } }); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'Ann' }]);

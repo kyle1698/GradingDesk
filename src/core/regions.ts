@@ -15,6 +15,8 @@ export function validateQuestions(questions: Question[]): string[] {
   }
   return errs;
 }
+// q1, q2, ... q10: the order used everywhere, however the boxes were drawn.
+export const inOrder = (questions: Question[]): Question[] => [...questions].sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }));
 export function questionsWithoutPoints(questions: Question[], maxPoints: Record<string, number>): string[] {
   return questions.filter(q => maxPoints[q.id] === undefined).map(q => q.id);
 }
