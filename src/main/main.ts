@@ -22,9 +22,11 @@ import { isLocked, lockedMessage, reportUrl } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
 
-type Settings = { workspace?: string; recents?: string[] };
-const defaultRoot = () => path.join(app.getPath('userData'), 'courses');
-let currentRoot = defaultRoot();
+type Settings = { workspace?: string; recents?: string[]; home?: string }; // home: the default workspace the user chose
+// Used until a default is chosen. Version 0.1.0 test copies kept courses here, so it still opens if it has any.
+const hiddenRoot = () => path.join(app.getPath('userData'), 'courses');
+const suggestedRoot = () => path.join(app.getPath('documents'), 'GradingDesk');
+let currentRoot = hiddenRoot();
 const root = () => currentRoot;
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const courseDir = (course: string) => path.join(root(), course);
@@ -76,11 +78,16 @@ async function loadSettings(): Promise<Settings> {
 }
 async function useWorkspace(p: string) {
   if (!existsSync(p)) throw new Error(`Workspace folder does not exist: ${p}`);
+  const s = await loadSettings(), last = (await listDirs(currentRoot)).length ? [currentRoot] : []; // so the one being left can be found again
   currentRoot = p;
-  const s = await loadSettings();
-  await atomicWrite(settingsFile(), JSON.stringify({ workspace: p, recents: pruneRecents(updateRecents(s.recents ?? [], p), existsSync) }, null, 2));
-  return { path: p, default: defaultRoot() };
+  await atomicWrite(settingsFile(), JSON.stringify({ ...s, workspace: p, recents: pruneRecents(updateRecents(last.reduce((all, x) => updateRecents(all, x), s.recents ?? []), p), existsSync) }, null, 2));
+  return p;
 }
+async function useAsDefault(p: string) {
+  await fs.mkdir(p, { recursive: true }); await assertWritable(p);
+  await atomicWrite(settingsFile(), JSON.stringify({ ...await loadSettings(), home: p }, null, 2)); return useWorkspace(p);
+}
+async function assertWritable(p: string) { try { await fs.access(p, constants.W_OK); } catch { throw new Error(`Workspace folder is not writable: ${p}`); } }
 
 async function readKey(dir: string): Promise<{ questions: Question[]; key: KeyDoc } | null> {
   const file = path.join(dir, 'key.json');
@@ -194,20 +201,24 @@ ipcMain.handle('submissions:pick', async (): Promise<PickedFile[]> => {
   return out;
 });
 ipcMain.handle('workspace:open', async () => { const p = await pick({ properties: ['openDirectory'] }); return p && useWorkspace(p); });
-ipcMain.handle('workspace:new', async () => {
+async function pickNewWorkspace(): Promise<string | null> {
   const p = await pick({ properties: ['openDirectory', 'createDirectory'] });
   if (!p) return null;
   if ((await fs.readdir(p)).length) {
     const c = await dialog.showMessageBox(win(), { type: 'warning', buttons: ['Cancel', 'Use anyway'], defaultId: 1, cancelId: 0, message: "This folder isn't empty. Use it as a workspace anyway?" });
     if (c.response !== 1) return null;
   }
-  try { await fs.access(p, constants.W_OK); } catch { throw new Error(`Workspace folder is not writable: ${p}`); }
-  return useWorkspace(p);
-});
+  await assertWritable(p); return p;
+}
+ipcMain.handle('workspace:new', async () => { const p = await pickNewWorkspace(); return p && useWorkspace(p); });
+ipcMain.handle('workspace:pick-default', async () => { const p = await pickNewWorkspace(); return p && useAsDefault(p); });
 
-handle('workspace:current', async () => ({ path: root(), default: defaultRoot(), recents: pruneRecents((await loadSettings()).recents ?? [], existsSync) }));
+handle('workspace:current', async () => {
+  const { home, workspace, recents = [] } = await loadSettings();
+  return { path: root(), default: home ?? suggestedRoot(), chosen: !!home, first: !home && !workspace && !(await listDirs(hiddenRoot())).length, recents: pruneRecents(recents, existsSync) };
+});
 handle('workspace:recent', useWorkspace);
-handle('workspace:reset', async () => { await fs.mkdir(defaultRoot(), { recursive: true }); return useWorkspace(defaultRoot()); });
+handle('workspace:use-default', async () => useAsDefault((await loadSettings()).home ?? suggestedRoot()));
 
 // Courses
 handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.')).sort());
@@ -602,9 +613,8 @@ app.whenReady().then(async () => {
   setMenu();
   if (!app.isPackaged) app.dock?.setIcon(iconFile()); // `npm start` runs inside Electron's own app, which has Electron's icon
   const s = await loadSettings();
-  if (s.workspace && existsSync(s.workspace)) currentRoot = s.workspace;
-  else if (s.workspace) dialog.showErrorBox('Workspace not found', `${s.workspace} is missing, so GradingDesk opened the default workspace. If it is on another drive, connect it and use Open workspace.`);
-  await fs.mkdir(currentRoot, { recursive: true });
+  const saved = [s.workspace, s.home].find(p => p && existsSync(p)); if (saved) currentRoot = saved;
+  if (s.workspace && saved !== s.workspace) dialog.showErrorBox('Workspace not found', `${s.workspace} is missing, so GradingDesk opened ${currentRoot} instead. If it is on another drive, connect it and use Open workspace.`);
   createWindow();
 });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

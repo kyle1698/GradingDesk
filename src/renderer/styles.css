@@ -76,3 +76,4 @@ select.badges option{padding:4px 10px;border-radius:5px}select.badges option:hov
 .section-tag{display:inline-block;flex:none;padding:0 6px;border-radius:3px;font-size:11px;font-weight:400;white-space:nowrap;color:var(--text);border-left:3px solid var(--section);background:color-mix(in srgb,var(--section) 22%,transparent)}h2 .section-tag,h3 .section-tag{vertical-align:middle}h3 .section-tag{margin-left:8px}
 .sheet .first{border-left:1px solid var(--border)}.sheet .section-grade{background:color-mix(in srgb,var(--section) 12%,var(--bg))}.sheet thead .group{border-bottom:0}
 .sheet thead .in-section{box-shadow:inset 0 2px var(--section)}.sheet .stay{position:sticky;left:calc(var(--name-width) + 12px)} /* keeps a section's name in view while its assignments scroll past */
+.modal .path{font-weight:600;overflow-wrap:anywhere}

@@ -7,6 +7,7 @@ import { GradeFormatDialog, SectionDialog } from './GradeFormatDialog';
 import { COURSE_LEVEL, Gradebook, type OpenScore, type Place } from './Gradebook';
 import type { GradebookView } from '../core/finalGrades';
 import { SectionTag } from './SectionTag';
+import { DefaultWorkspaceDialog } from './DefaultWorkspaceDialog';
 import { Viewer, type Tool, type View } from './Viewer';
 import type { Stroke } from '../core/marks';
 import type { GradeFormat } from '../core/gradeFormat';
@@ -32,7 +33,7 @@ type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; redo: 
 // queue: students being graded in a row. regrade: visit every question, then these students.
 // recheck: questions this student still needs confirmed again.
 type KeySave = { course: string; assignment: string; doc: AnswerKey; warning?: string }; // warning: what saving would erase, shown until the teacher decides
-type Workspace = { path: string; default: string; recents: string[] };
+type Workspace = { path: string; default: string; chosen: boolean; first: boolean; recents: string[] };
 
 async function invoke(channel: string, ...args: unknown[]): Promise<any> {
   const api = (window as any).api; // read on use: the preload may be missing after a bad build
@@ -60,7 +61,7 @@ async function classWork(c: string, a: string, cl: string): Promise<{ students: 
 }
 
 export default function App() {
-  const [ws, setWs] = useState<Workspace>({ path: '', default: '', recents: [] }); const [recentsOpen, setRecentsOpen] = useState(false);
+  const [ws, setWs] = useState<Workspace>({ path: '', default: '', chosen: true, first: false, recents: [] }); const [askDefault, setAskDefault] = useState(false); const [recentsOpen, setRecentsOpen] = useState(false);
   const [courses, setCourses] = useState<string[]>([]); const [classes, setClasses] = useState<string[]>([]); const [assignments, setAssignments] = useState<string[]>([]);
   const [course, setCourse] = useState(''); const [className, setClassName] = useState(''); const [assignment, setAssignment] = useState('');
   const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number; recheck: string[][] }[]>([]); // recheck: per student who needs one, the questions
@@ -150,7 +151,7 @@ export default function App() {
     const { students, problems } = await classWork(c, a, cl);
     if (id === classLoad.current) { setStudents(students); note(problems); }
   };
-  const loadWorkspace = async () => { setWs(await invoke('workspace:current')); setCourses(await invoke('course:list')); };
+  const loadWorkspace = async () => { const w: Workspace = await invoke('workspace:current'); setWs(w); if (w.first) setAskDefault(true); setCourses(await invoke('course:list')); };
   useEffect(() => { void attempt(loadWorkspace); }, []);
   // Key pages are only rendered while the key is open. keyVersion changes whenever the key is reloaded.
   useEffect(() => {
@@ -187,9 +188,12 @@ export default function App() {
   };
   const showClass = async (cl: string) => { setClassName(cl); setStudents([]); setGradeStatus(''); await loadClass(course, assignment, cl); };
   const switchWorkspace = (channel: string, ...args: string[]) => change(async () => {
-    if (!(await invoke(channel, ...args))) return; // picker cancelled
-    await showCourse(''); await loadWorkspace(); setView('grading'); setTrail({ stops: [{ view: 'grading', course: '', place: COURSE_LEVEL }], at: 0 });
+    if (await invoke(channel, ...args)) await showWorkspace(); // null: picker cancelled
   });
+  const showWorkspace = async () => { await showCourse(''); await loadWorkspace(); setView('grading'); setTrail({ stops: [{ view: 'grading', course: '', place: COURSE_LEVEL }], at: 0 }); };
+  const useDefault = async (channel: string) => {
+    try { if (await okToLeave() && await invoke(channel)) { setAskDefault(false); await showWorkspace(); } return null; } catch (e) { return errorText(e); }
+  };
   const classRowClick = (cl: string, e: React.MouseEvent) => {
     const idx = classes.indexOf(cl);
     if (e.metaKey || e.ctrlKey) { setBulk(prev => { const n = new Set(prev); n.has(cl) ? n.delete(cl) : n.add(cl); return n; }); lastClassIdx.current = idx; return; }
@@ -523,7 +527,7 @@ export default function App() {
       <span className="tools"><button aria-label="Back" title={`Back (${MOD}[ or the mouse's back button)`} disabled={stepTo(-1) === null} onClick={() => step(-1)}>←</button><button aria-label="Forward" title={`Forward (${MOD}] or the mouse's forward button)`} disabled={stepTo(1) === null} onClick={() => step(1)}>→</button></span>
       <span className="tools" role="tablist">{(['grading', 'gradebook'] as const).map(v => <button key={v} role="tab" aria-selected={v === view} className={v === view ? 'on' : ''} onClick={() => { if (v !== view) void visit({ view: v, course, place }); }}>{v === 'grading' ? 'Grading' : 'Gradebook'}</button>)}</span>
       <span className="ws">Workspace: {ws.path}</span>
-      <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button onClick={() => switchWorkspace('workspace:reset')}>Reset to default</button><button onClick={resetLayout}>Reset layout</button>
+      <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button onClick={() => setAskDefault(true)}>Default workspace</button><button onClick={resetLayout}>Reset layout</button>
       <div className="recents"><button onClick={() => setRecentsOpen(o => !o)}>Recent ▾</button>
         {recentsOpen && <><div className="click-away" onClick={() => setRecentsOpen(false)} /><div className="menu">{ws.recents.map(r => <button key={r} onClick={() => { setRecentsOpen(false); if (r !== ws.path) void switchWorkspace('workspace:recent', r); }}>{r === ws.path ? '✓ ' : ''}{r}</button>)}</div></>}</div>
     </header>
@@ -628,6 +632,7 @@ export default function App() {
       </section>}
     </div>
     </div>
+    {askDefault && <DefaultWorkspaceDialog path={ws.default} chosen={ws.chosen} first={ws.first} onUse={useDefault} onClose={() => setAskDefault(false)} />}
     {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
     {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
   </div>;

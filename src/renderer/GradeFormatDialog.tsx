@@ -1,14 +1,9 @@
 // Everything that decides a course's final grades: asked when creating a course, and changed later as Grade settings.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
+import { Modal } from './Modal';
 import { parsePoints } from '../core/gradebook';
 import { CurveFields, draftProblem, toCurve, toDraft } from './CurveFields';
 import { formatProblem, isTotalPoints, totalPoints, validMissingAs, type Combine, type GradeFormat } from '../core/gradeFormat';
-
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (!ref.current!.open) ref.current!.showModal(); }, []);
-  return <dialog className="modal" ref={ref} onCancel={e => { e.preventDefault(); onClose(); }}><h3>{title}</h3>{children}</dialog>;
-}
 
 type Save = Promise<string | null>; // an error to show in the dialog, or null when done
 type Row = { key: number; name: string; weight: string; combine: Combine }; // key: lets a section be renamed without losing its assignments

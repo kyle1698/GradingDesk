@@ -5,7 +5,7 @@ const { PDFDocument } = require('pdf-lib'), assert = require('assert');
 const fail = e => { console.error('SMOKE FAILED', e); process.exit(1); };
 process.on('uncaughtException', fail); process.on('unhandledRejection', fail); setTimeout(() => fail('took too long'), 120000);
 dialog.showErrorBox = (title, text) => fail(`${title}: ${text}`);
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gradingdesk-smoke-')); app.setPath('userData', home);
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gradingdesk-smoke-')); app.setPath('userData', path.join(home, 'app')); app.setPath('documents', home);
 if (process.platform === 'darwin') app.setActivationPolicy('prohibited');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function pdf(name, text) {
@@ -26,9 +26,15 @@ async function run(w) {
   const js = code => w.webContents.executeJavaScript(code, true), call = (...a) => js(`window.api.invoke(...${JSON.stringify(a)}).then(value => ({ value }), e => ({ error: e.message }))`);
   const api = async (...a) => { const r = await call(...a); if (r.error) throw new Error(`${a[0]}: ${r.error}`); return r.value; };
   const step = async (name, fn) => { await fn(); console.log('ok', name); };
-  const at = (...p) => path.join(home, 'courses', 'Math 101', ...p), box = (id, y) => ({ id, page: 1, region: { x: 0.1, y, width: 0.8, height: 0.2 } });
+  const at = (...p) => path.join(home, 'GradingDesk', 'Math 101', ...p), box = (id, y) => ({ id, page: 1, region: { x: 0.1, y, width: 0.8, height: 0.2 } });
   const key = { questions: [box('q1', 0.1), box('q2', 0.4)], maxPoints: { q1: 5, q2: 5 } }, grades = () => fs.readFileSync(at('gradebook.csv'), 'utf8');
   const both = { sections: [{ name: 'Homework', weight: 40, combine: 'percentages' }, { name: 'Tests', weight: 60, combine: 'points' }], assignments: {} };
+  const click = text => js(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(${JSON.stringify(text)})); if (!b) throw new Error('no button ' + ${JSON.stringify(text)}); b.click(); })()`);
+  const until = async (code, what) => { for (let i = 0; i < 100; i++) { if (await js(code)) return; await wait(100); } throw new Error(`never saw ${what}`); };
+  await step('first launch asks where to keep courses', async () => {
+    await until(`!!document.querySelector('dialog[open]')`, 'the question'); assert.match(await js(`document.querySelector('dialog').innerText`), /Where should GradingDesk keep your courses/);
+    await click('Use this folder'); await until(`!document.querySelector('dialog[open]')`, 'the question closing'); assert(fs.existsSync(path.join(home, 'GradingDesk')));
+  });
   await step('set up a course', async () => {
     await api('course:create', 'Math 101', both); await api('class:create', 'Math 101', 'Period 1');
     await api('manifest:replace', 'Math 101', 'Period 1', 'student_id,name\r\n001,Ann\r\n002,Bob\r\n'); // Windows line endings
@@ -52,8 +58,6 @@ async function run(w) {
     assert.deepEqual(fs.readdirSync(at()).filter(f => f.includes('.tmp')), []);
   });
   await step('screens open', async () => {
-    const click = text => js(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(${JSON.stringify(text)})); if (!b) throw new Error('no button ' + ${JSON.stringify(text)}); b.click(); })()`);
-    const until = async (code, what) => { for (let i = 0; i < 100; i++) { if (await js(code)) return; await wait(100); } throw new Error(`never saw ${what}`); };
     w.webContents.reload(); await wait(1500);
     for (const name of ['Math 101', 'Block A', 'HW 1']) { await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent === ${JSON.stringify(name)})`, name); await click(name); }
     await until(`/Ready/.test(document.querySelector('.assignment-bar')?.innerText ?? '')`, 'a ready key'); await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent.startsWith('001'))`, 'the student'); await click('001');
