@@ -35,6 +35,13 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 - Gradebook writes are atomic (temp file + rename) and all file handlers run one at a time through `handle()`; dialogs stay outside that queue. Rechecks are tracked per question (`Segment.recheck`, the `stale` column: blank, IDs left like `q2; q3`, or `true` for all). Changing a box or max points rechecks that question for students with points on it (`applyKey()`); a different `key.pdf` or a replaced student PDF rechecks everything graded. Shown as `Recheck`, not counted as graded in the class badge, cleared per question by *Confirm & save* or all at once by *Confirm all rechecks*. *Recheck* visits only these questions, *Grade remaining* only ungraded ones, and clicking a student does both (`isDue()` in `App.tsx`). *Redraw* replaces a box without touching IDs or grades. Questions are always sorted by ID number (`inOrder()`), and a new one takes the lowest free number. Adding a question keeps all points. Removing one erases only its points, after the teacher confirms (`erasePoints`).
 - Core logic lives in `src/core/` (pure TS, tested in `tests/core.test.ts`); main process in `src/main/`; UI in `src/renderer/`. Keep core free of Electron/DOM imports. No silent errors: validate inputs, assert state, surface failures in the UI.
 
+## Gradebook view and final grades
+
+- `src/core/finalGrades.ts` works out everything the view shows (`gradebook:read`) from `gradebook.csv` plus `grade_format.json`, and stores nothing. A section is the average of its percentages, or points earned out of possible; the final is the weighted average of sections, scaled up over sections with nothing counted yet.
+- Only `Graded` work counts. Missing work counts only if the assignment has `missingAs` (a percent, in `grade_format.json`). Averages leave missing work out either way.
+- `src/renderer/Gradebook.tsx` is view only: clicking a score opens it in the grading view. Rules that change final grades belong in `grade_format.json`, never in `gradebook.csv`.
+- Planned next: score distributions (class and assignment), then curve previews.
+
 ## Straightening
 
 - `src/core/align.ts` matches printed strokes on the key page to the student page: rough search → patches + consensus homography → optional smooth bend for curled paper. `locate()` decides per question whether to trust it and how much margin to add; unsure → whole page plus a notice, never a silent guess. Originals are never modified.

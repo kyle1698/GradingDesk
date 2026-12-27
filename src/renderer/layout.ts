@@ -28,7 +28,7 @@ export function useLayout() {
   const navRef = useRef<HTMLDivElement>(null); const colRefs = useRef<(HTMLDivElement | null)[]>([]);
   const [layout, setLayout] = useState(() => fit(stored(), window.innerWidth));
   const latest = useRef(layout); latest.current = layout;
-  const navWidth = () => navRef.current?.clientWidth ?? window.innerWidth;
+  const navWidth = () => navRef.current?.clientWidth || window.innerWidth; // 0 while the gradebook is showing
   const save = useCallback((l: Layout) => { const next = fit(l, navWidth()); setLayout(next); localStorage.setItem(STORE, JSON.stringify(next)); }, []);
   const reset = useCallback(() => save({ navHeight: 280, colWidths: [] }), [save]);
   useEffect(() => {

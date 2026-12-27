@@ -25,8 +25,8 @@ export function GradeFormatDialog({ course, isNew, format, assignments, onSave, 
 
   const built: GradeFormat = mode === 'weighted' ? {
     sections: rows.map(r => ({ name: r.name.trim(), weight: parsePoints(r.weight.trim()) ?? NaN, combine: r.combine })),
-    assignments: Object.fromEntries(assignments.map(a => [a, { section: (rows.length === 1 ? rows[0] : rows.find(r => r.key === picked[a]))?.name.trim() ?? '' }])),
-  } : totalPoints(assignments);
+    assignments: Object.fromEntries(assignments.map(a => [a, { ...format?.assignments[a], section: (rows.length === 1 ? rows[0] : rows.find(r => r.key === picked[a]))?.name.trim() ?? '' }])),
+  } : totalPoints(assignments, format);
   const problem = !name.trim() ? 'Give the course a name.' : !mode ? 'Choose how final grades are worked out.' : formatProblem(built);
   const total = built.sections.reduce((sum, s) => sum + (s.weight || 0), 0);
   const save = async () => { setBusy(true); const e = await onSave(name.trim(), built); setBusy(false); if (e) setError(e); };

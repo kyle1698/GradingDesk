@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { PdfCache, loadPdf, onStraight, straightMaps } from './pdf';
 import { Aligner, type Fits } from './aligner';
 import { GradeFormatDialog, SectionDialog } from './GradeFormatDialog';
+import { COURSE_LEVEL, Gradebook, type OpenScore, type Place } from './Gradebook';
+import type { GradebookView } from '../core/finalGrades';
 import { Viewer, type Tool, type View } from './Viewer';
 import type { Stroke } from '../core/marks';
 import type { GradeFormat } from '../core/gradeFormat';
@@ -69,6 +71,8 @@ export default function App() {
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
   // What dragging on the key does: 'add' draws new questions until turned off, { id } replaces that question's box once.
   const [drawMode, setDrawMode] = useState<'add' | { id: string } | null>(null);
+  const [view, setView] = useState<'grading' | 'gradebook'>('grading'); const [grades, setGrades] = useState<GradebookView | null>(null); const [place, setPlace] = useState<Place>(COURSE_LEVEL);
+  const [toOpen, setToOpen] = useState<OpenScore | null>(null); // a score clicked in the gradebook, opened once its assignment has loaded
   const [format, setFormat] = useState<GradeFormat | null>(null);
   const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradeFormat | null; assignments: string[] } | null>(null); const [sectionFor, setSectionFor] = useState(''); // open dialogs
   const [tool, setTool] = useState<Tool>('pen'); const [markedCount, setMarkedCount] = useState(0);
@@ -160,7 +164,7 @@ export default function App() {
   const change = (fn: () => Promise<unknown>) => attempt(async () => { if (await okToLeave()) await fn(); });
   const clearBulk = () => { setBulk(new Set()); lastClassIdx.current = -1; };
   const showCourse = async (c: string) => {
-    setCourse(c); setAssignment(''); setClassName(''); clearBulk();
+    setCourse(c); setAssignment(''); setClassName(''); clearBulk(); setPlace(COURSE_LEVEL); setGrades(null);
     await loadAssignment(c, ''); await loadClass(c, '', ''); await loadCourse(c);
   };
   const showAssignment = async (a: string) => {
@@ -426,13 +430,15 @@ export default function App() {
   useEffect(() => { gradingRef.current?.scrollIntoView({ block: 'start' }); }, [grading?.student.student_id, grading?.className]);
   const byId = new Map(students.map(s => [s.student_id, s]));
   // Goes through what's ungraded or needs a recheck, or through everything when nothing is.
-  const clickStudent = (id: string) => {
-    const s = byId.get(id)!; if (!assignment) return;
+  const clickStudent = (id: string, question?: string) => {
+    const s = byId.get(id); if (!s || !assignment) return;
     if (!canGrade) { setGradeStatus(''); return; } // the reason is already shown next to Grade
     if (!s.file) { setGradeStatus(`${id} has no PDF yet. Use Upload student submissions.`); return; }
     const first = questions.findIndex(q => isDue(q, s.segment?.points ?? {}, s.segment?.recheck ?? []));
-    void change(() => openStudent(s, className, Math.max(0, first), null, first < 0 ? [] : null));
+    const asked = questions.findIndex(q => q.id === question);
+    void change(() => openStudent(s, className, asked >= 0 ? asked : Math.max(0, first), null, asked < 0 && first < 0 ? [] : null));
   };
+  useEffect(() => { if (toOpen) { setToOpen(null); clickStudent(toOpen.student_id, toOpen.question); } }, [toOpen]);
   const studentBadge = (id: string) => {
     const s = byId.get(id)!; if (!assignment) return null;
     if (!s.file && !s.segment?.present) return <span className="badge">N/A</span>;
@@ -442,9 +448,17 @@ export default function App() {
   };
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
   const toLink = [...bulk].filter(c => !linkedNames.has(c)); const toUnlink = [...bulk].filter(c => linkedNames.has(c));
+  const loadGrades = (c: string) => attempt(async () => setGrades(c ? await invoke('gradebook:read', c) : null));
+  const showView = (v: 'grading' | 'gradebook') => change(async () => { setView(v); if (v === 'gradebook') await loadGrades(course); else if (assignment) await refreshLinks(); });
+  const openScore = (s: OpenScore) => change(async () => {
+    setView('grading'); setAssignment(s.assignment); setClassName(s.className); setStudents([]); clearBulk();
+    await Promise.all([loadAssignment(course, s.assignment), loadClass(course, s.assignment, s.className)]); setToOpen(s);
+  });
+  const setMissingRule = (names: string[], percent: number | null) => attempt(async () => { await invoke('course:set-missing', course, names, percent); setFormat(await invoke('course:format', course)); await loadGrades(course); });
+  const editFormat = (n: string) => attempt(async () => setFormatFor({ course: n, isNew: false, format: await invoke('course:format', n), assignments: await invoke('assignment:list', n) }));
   const saveFormat = async (name: string, f: GradeFormat) => {
     try { await invoke(formatFor!.isNew ? 'course:create' : 'course:set-format', name, f); } catch (e) { return errorText(e); }
-    if (formatFor!.isNew) void attempt(async () => setCourses(await invoke('course:list'))); else if (name === course) setFormat(f);
+    if (formatFor!.isNew) void attempt(async () => setCourses(await invoke('course:list'))); else if (name === course) { setFormat(f); if (view === 'gradebook') void loadGrades(name); }
     setFormatFor(null); return null;
   };
   const createInSection = async (section: string) => {
@@ -455,6 +469,7 @@ export default function App() {
   const q = grading ? questions[grading.qIndex] : undefined;
   return <div className="app">
     <header><h1>GradingDesk</h1>
+      <span className="tools" role="tablist">{(['grading', 'gradebook'] as const).map(v => <button key={v} role="tab" aria-selected={v === view} className={v === view ? 'on' : ''} onClick={() => { if (v !== view) void showView(v); }}>{v === 'grading' ? 'Grading' : 'Gradebook'}</button>)}</span>
       <span className="ws">Workspace: {ws.path}</span>
       <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button onClick={() => switchWorkspace('workspace:reset')}>Reset to default</button><button onClick={resetLayout}>Reset layout</button>
       <div className="recents"><button onClick={() => setRecentsOpen(o => !o)}>Recent ▾</button>
@@ -462,11 +477,14 @@ export default function App() {
     </header>
     {issues.length > 0 && <div className="banner issues"><ul>{issues.map(i => <li key={i}>{i}</li>)}</ul><button aria-label="Dismiss issues" onClick={() => setIssues([])}>✕</button></div>}
     {shared.length > 0 && <div className="banner issues"><ul>{shared.map(s => <li key={s.classes.join("/")}>Student ID(s) {s.ids.join(", ")} in more than one class: {s.classes.join(', ')}. A student can only be in one class per course, so delete the extra class or import a corrected list.</li>)}</ul></div>}
+    {view === 'gradebook' && <Gradebook data={grades ?? { assignments: [], students: [], problem: null, former: 0 }} course={grades ? course : ''} courses={courses} place={place} setPlace={setPlace}
+      onCourse={c => change(async () => { await showCourse(c); await loadGrades(c); })} onFormat={() => editFormat(course)} onOpen={openScore} onMissing={setMissingRule} />}
+    <div className={`grading-view ${view === 'grading' ? '' : 'hidden'}`}>
     <div className="navigator" ref={navRef} style={{ height: layout.navHeight }}>
       <Column title="Courses" createLabel="course" items={courses} selected={course} width={layout.colWidths[0]} colRef={colRef(0)}
         onSelect={c => change(() => showCourse(c))}
         onCreate={n => setFormatFor({ course: n, isNew: true, format: null, assignments: [] })}
-        menuItem={{ label: 'Grade format', onClick: n => attempt(async () => setFormatFor({ course: n, isNew: false, format: await invoke('course:format', n), assignments: await invoke('assignment:list', n) })) }}
+        menuItem={{ label: 'Grade format', onClick: editFormat }}
         onDelete={n => { if (confirm(`Move course ${n} to the trash?`)) void change(async () => { await invoke('course:delete', n); if (n === course) await showCourse(''); setCourses(await invoke('course:list')); }); }}
         onRename={(from, to) => change(async () => { await invoke('course:rename', from, to); if (from === course) await showCourse(to); setCourses(await invoke('course:list')); })} />
       <div className="col-handle" onMouseDown={dragColumn(0)} />
@@ -487,11 +505,9 @@ export default function App() {
       <div className="col-handle" onMouseDown={dragColumn(2)} />
       <Column title="Students" items={students.map(s => s.student_id)} selected={grading?.className === className ? grading.student.student_id : ''} width={layout.colWidths[3]} colRef={colRef(3)}
         label={id => `${id} ${byId.get(id)?.name ?? ''}`} badge={studentBadge} greyed={assignment ? new Set(students.filter(s => !s.file).map(s => s.student_id)) : undefined}
-        empty={className ? 'No students yet. Use Import CSV.' : 'Select a class.'} onSelect={clickStudent}
+        empty={className ? 'No students yet. Use Import CSV.' : 'Select a class.'} onSelect={id => clickStudent(id)}
         extra={<button disabled={!className} onClick={importCsv}>Import CSV</button>} />
     </div>
-    {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
-    {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
     <div className="nav-divider" onMouseDown={dragHeight} />
     {assignment && <div className="assignment-bar">
       <h3>{assignment}</h3>
@@ -558,5 +574,8 @@ export default function App() {
         </div>
       </section>}
     </div>
+    </div>
+    {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
+    {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
   </div>;
 }
