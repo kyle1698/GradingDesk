@@ -15,7 +15,7 @@ for (const course of ['Math 101', 'History 201']) {
     for (const cls of classes) await fs.mkdir(path.join(root, course, 'assignments', a, cls), { recursive: true });
     await fs.writeFile(path.join(root, course, 'assignments', a, 'key.json'), JSON.stringify(key, null, 2));
   }
-  const header = ['class', 'student_id', 'name', ...assignments.map(a => `q_${a}_q1`), ...assignments.flatMap(a => [`${a}_total`, `${a}_percent`, `${a}_stale`])];
+  const header = ['class', 'student_id', 'name', ...assignments.map(a => `q_${a}_q1`), ...assignments.flatMap(a => [`${a}_total`, `${a}_max`, `${a}_percent`, `${a}_stale`])];
   await fs.writeFile(path.join(root, course, 'gradebook.csv'), csv([header, ...classes.flatMap(c => students.map(s => [c, ...s, ...Array(header.length - 3).fill('')]))]));
 }
 console.log(`Seeded demo workspace at ${root}`);

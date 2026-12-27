@@ -108,6 +108,19 @@ describe('courseGradebook', () => {
     const [header, row] = parseCsv(serializeCourseGradebook(b, b.defs)); const cell = (n: string) => row[header.indexOf(n)];
     expect(['q_hw1_q1', 'q_hw1_q2', 'hw1_total', 'hw1_percent', 'q_hw2_q1', 'q_hw2_q2', 'hw2_total', 'hw2_percent'].map(cell)).toEqual(['1', '2', '3', '15', '3', '4', '7', '35']);
   });
+  it('max follows the key and is blank until every question has points', () => {
+    const b = emptyBook(); addAssignment(b, 'hw1', qs, { maxPoints: { q1: 10 } }); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'Ann' }]);
+    const cell = (n: string) => { const [h, r] = parseCsv(serializeCourseGradebook(b, b.defs)); return r[h.indexOf(n)]; };
+    expect(cell('hw1_max')).toBe(''); recomputeAssignment(b, 'hw1', qs, key); expect(cell('hw1_max')).toBe('20'); // shown before anything is graded
+    upsertGrade(b, 'A', '1', 'hw1', { q1: '5', q2: '5' }, qs, key); expect(cell('hw1_percent')).toBe('50');
+    recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 5, q2: 7.5 } }); expect([cell('hw1_max'), cell('hw1_percent')]).toEqual(['12.5', '80']);
+  });
+  it('opens a gradebook from before the max column, and adds it on save', () => {
+    const old = 'class,student_id,name,q_hw1_q1,q_hw1_q2,hw1_total,hw1_percent,hw1_stale\nA,1,Ann,5,6,11,55,\nA,2,Bo,N/A,N/A,N/A,N/A,N/A\n';
+    const b = parseCourseGradebook(old, defs); expect(b.rows[0].segments.hw1.points).toEqual({ q1: '5', q2: '6' }); expect(b.rows[1].segments.hw1.present).toBe(false);
+    const again = serializeCourseGradebook(b, b.defs); expect(again).toContain('"hw1_max"'); expect(parseCourseGradebook(again, defs).rows).toEqual(b.rows);
+    expect(() => parseCourseGradebook(old.replace('hw1_total', 'hw1_other'), defs)).toThrow(/Malformed/);
+  });
   it('rename keeps grades and matches the renamed folder', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); addAssignment(b, 'hw2', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
     upsertGrade(b, 'A', '1', 'hw1', { q1: '7.5' }, qs, key);

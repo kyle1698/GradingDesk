@@ -4,7 +4,7 @@ import { questionsWithoutPoints } from './regions';
 import type { KeyDoc, ManifestEntry, Question } from './types';
 
 // Single course gradebook: one row per (class, student_id), one segment per assignment.
-// Columns, grouped per assignment: q_<assignment>_<qid>..., <assignment>_total, <assignment>_percent, <assignment>_stale.
+// Columns, grouped per assignment: q_<assignment>_<qid>..., <assignment>_total, <assignment>_max, <assignment>_percent, <assignment>_stale.
 // A segment is either present (blank/points) or N/A in every column.
 export interface Segment { present: boolean; points: Record<string, string>; stale: boolean }
 export interface CourseRow { class: string; student_id: string; name: string; orphaned: boolean; segments: Record<string, Segment> }
@@ -18,6 +18,7 @@ function assert(cond: unknown, msg: string): asserts cond { if (!cond) throw new
 export const hasPoints = (seg?: Segment): boolean => !!seg?.present && Object.values(seg.points).some(v => v !== '');
 // How many of the assignment's questions have points.
 export const gradedQuestions = (seg: Segment | undefined, questions: Question[]): number => seg?.present ? questions.filter(q => (seg.points[q.id] ?? '') !== '').length : 0;
+export const pointsEarned = (seg: Segment, questions: Question[]): number => Math.round(questions.reduce((s, q) => s + (parsePoints(seg.points[q.id] ?? '') ?? 0), 0) * 100) / 100;
 function findRow(book: CourseBook, className: string, student_id: string): CourseRow | undefined {
   return book.rows.find(r => r.class === className && r.student_id === student_id);
 }
@@ -25,16 +26,20 @@ function assertNoDup(book: CourseBook) {
   const seen = new Set<string>();
   for (const r of book.rows) { const k = `${r.class}\0${r.student_id}`; assert(!seen.has(k), `Duplicate gradebook row: ${r.class}/${r.student_id}`); seen.add(k); }
 }
+// What the assignment is out of. Blank until every question has points.
+function maxTotal(def: AssignmentDef): string {
+  if (!def.questions.length || questionsWithoutPoints(def.questions, def.key.maxPoints).length) return '';
+  return String(Math.round(def.questions.reduce((s, q) => s + def.key.maxPoints[q.id], 0) * 100) / 100);
+}
 function segmentTotals(seg: Segment, def: AssignmentDef): { total: string; percent: string } {
   const vals = def.questions.map(q => parsePoints(seg.points[q.id] ?? ''));
   if (!def.questions.length || vals.some(v => v === null)) return { total: '', percent: '' };
   const total = String(Math.round((vals as number[]).reduce((a, b) => a + b, 0) * 100) / 100);
-  if (questionsWithoutPoints(def.questions, def.key.maxPoints).length) return { total, percent: '' }; // the maximum isn't known yet
-  const max = def.questions.reduce((s, q) => s + def.key.maxPoints[q.id], 0);
+  const max = Number(maxTotal(def));
   return { total, percent: max > 0 ? String(Math.round(Number(total) / max * 100 * 100) / 100) : '' };
 }
 // The one place that decides column order; rows below are written in the same order.
-const columnsFor = (a: string, def: AssignmentDef): string[] => [...def.questions.map(q => `q_${a}_${q.id}`), `${a}_total`, `${a}_percent`, `${a}_stale`];
+const columnsFor = (a: string, def: AssignmentDef): string[] => [...def.questions.map(q => `q_${a}_${q.id}`), `${a}_total`, `${a}_max`, `${a}_percent`, `${a}_stale`];
 const headerFor = (order: string[], defs: Defs): string[] => ['class', 'student_id', 'name', ...order.flatMap(a => columnsFor(a, defs[a]))];
 export function emptyBook(): CourseBook { return { order: [], defs: {}, rows: [] }; }
 export function expectedHeader(defs: Defs): string[] { return headerFor(Object.keys(defs), defs); }
@@ -46,7 +51,9 @@ export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
   assert(header[0] === 'class' && header[1] === 'student_id' && header[2] === 'name', `Malformed course gradebook header: expected class,student_id,name first, got ${header.slice(0, 3).join(',')}`);
   const expected = expectedHeader(defs);
   // Header must be exactly the defs-derived columns (order-insensitive check via set, then require all present)
-  assert(header.length === expected.length && expected.every(c => header.includes(c)), `Malformed course gradebook header: unknown or missing columns. Expected ${expected.join(',')}, got ${header.join(',')}`);
+  // Older gradebooks have no _max columns. They're worked out from the key, so the next save adds them.
+  const optional = new Set(Object.keys(defs).map(a => `${a}_max`)), allowed = new Set(expected);
+  assert(new Set(header).size === header.length && header.every(c => allowed.has(c)) && expected.every(c => header.includes(c) || optional.has(c)), `Malformed course gradebook header: unknown or missing columns. Expected ${expected.join(',')}, got ${header.join(',')}`);
   const idx = (n: string) => header.indexOf(n);
   const book: CourseBook = { order: Object.keys(defs), defs, rows: [] };
   for (const r of parsed.slice(1)) {
@@ -56,7 +63,7 @@ export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
     assert(!findRow(book, cls, id), `Duplicate gradebook row: ${cls}/${id}`);
     const segments: Record<string, Segment> = {};
     for (const a of book.order) {
-      const cols = columnsFor(a, book.defs[a]);
+      const cols = columnsFor(a, book.defs[a]).filter(c => header.includes(c));
       const vals = cols.map(c => r[idx(c)] ?? '');
       const na = vals.every(v => v === 'N/A');
       assert(na || vals.every(v => v !== 'N/A'), `Mixed N/A segment for ${cls}/${id} assignment ${a}`);
@@ -78,8 +85,8 @@ export function serializeCourseGradebook(book: CourseBook, defs: Defs): string {
     const out: (string | number)[] = [r.class, r.student_id, r.name];
     for (const a of b.order) {
       const seg = r.segments[a];
-      if (!seg || !seg.present) { for (const q of b.defs[a].questions) out.push('N/A'); out.push('N/A', 'N/A', 'N/A'); }
-      else { for (const q of b.defs[a].questions) out.push(seg.points[q.id] ?? ''); const t = segmentTotals(seg, b.defs[a]); out.push(t.total, t.percent, seg.stale ? 'true' : ''); }
+      if (!seg || !seg.present) { for (const q of b.defs[a].questions) out.push('N/A'); out.push('N/A', 'N/A', 'N/A', 'N/A'); }
+      else { for (const q of b.defs[a].questions) out.push(seg.points[q.id] ?? ''); const t = segmentTotals(seg, b.defs[a]); out.push(t.total, maxTotal(b.defs[a]), t.percent, seg.stale ? 'true' : ''); }
     }
     rows.push(out);
   }
