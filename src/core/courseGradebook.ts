@@ -150,12 +150,12 @@ function giveLinked(book: CourseBook, className: string, created: CourseRow[], l
     for (const r of nobody ? rows : started ? [] : created) if (!r.segments[a]?.present) r.segments[a] = { present: true, points: {}, recheck: [] };
   }
 }
-// Makes the gradebook agree with a class list: everyone listed has a row, or their grades would have nowhere to go.
+// Makes the gradebook agree with a class list: everyone listed has a row under their current name, or their grades would have nowhere to go.
 // They can disagree when a save was interrupted, or when a list was changed outside the app.
 export function syncClass(book: CourseBook, className: string, entries: ManifestEntry[], linked: string[]): CourseBook {
   const created = entries.filter((e, i) => !findRow(book, className, e.student_id) && entries.findIndex(x => x.student_id === e.student_id) === i).map((e): CourseRow => ({ class: className, student_id: e.student_id, name: e.name, orphaned: false, segments: Object.fromEntries(book.order.map(a => [a, { present: false, points: {}, recheck: [] }])) }));
-  book.rows.push(...created); const listed = new Set(entries.map(e => e.student_id));
-  for (const r of book.rows) if (r.class === className) r.orphaned = !listed.has(r.student_id);
+  book.rows.push(...created); const listed = new Map(entries.map(e => [e.student_id, e.name]));
+  for (const r of book.rows) if (r.class === className) { r.orphaned = !listed.has(r.student_id); r.name = listed.get(r.student_id) ?? r.name; }
   giveLinked(book, className, created, linked); return book;
 }
 export function applyManifestReplace(book: CourseBook, className: string, oldEntries: ManifestEntry[], newEntries: ManifestEntry[], linked: string[] = []): { book: CourseBook; added: ManifestEntry[]; removed: ManifestEntry[]; renamed: { student_id: string; oldName: string; newName: string }[] } {

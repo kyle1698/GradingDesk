@@ -250,6 +250,11 @@ describe('class lists and the gradebook', () => {
     expect(b.rows.map(r => r.student_id)).toEqual(['1', '2']); expect(b.rows[0].segments.h1.points.q1).toBe('4'); expect(has(b, '2')).toBe(false);
     const broken = syncClass(book(), 'A', list('1'), ['h1']); expect(has(broken, '1')).toBe(true); expect(() => upsertGrade(broken, 'A', '1', 'h1', { q1: '4' }, qs, key)).not.toThrow();
   });
+  it('follows a list changed outside the app, and keeps the points of someone removed and put back', () => {
+    const b = linkClass(book(), 'h1', 'A', list('1', '2')); upsertGrade(b, 'A', '2', 'h1', { q1: '4' }, qs, key);
+    syncClass(b, 'A', [{ student_id: '1', name: 'Anna' }], ['h1']); expect(b.rows.map(r => [r.name, r.orphaned])).toEqual([['Anna', false], ['x', true]]);
+    syncClass(b, 'A', list('1', '2'), ['h1']); expect(b.rows[1]).toMatchObject({ orphaned: false, segments: { h1: { points: { q1: '4' } } } });
+  });
   it('a whole class marked N/A by an older version is given its work; one late student is not', () => {
     const { book: b } = applyManifestReplace(book(), 'A', [], list('1', '2')); expect(has(b, '1')).toBe(false); syncClass(b, 'A', list('1', '2'), ['h1']); expect(has(b, '1')).toBe(true);
     const late = applyManifestReplace(linkClass(book(), 'h1', 'A', list('1')), 'A', list('1'), list('1', '2')).book; syncClass(late, 'A', list('1', '2'), ['h1']); expect(has(late, '2')).toBe(false);

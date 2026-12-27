@@ -134,7 +134,7 @@ export default function App() {
     setClasses(c ? await invoke('class:list', c) : []); setAssignments(c ? await invoke('assignment:list', c) : []);
     setShared(c ? await invoke('course:shared-ids', c) : []); setFormat(c ? await invoke('course:format', c) : null);
     const back: string[] = c ? await invoke('gradebook:refresh', c) : [];
-    if (back.length) note([`These students were in the class list but missing from the gradebook of ${c}, so they were added back: ${back.join(', ')}. Any points they had are gone, so check their grades.`]);
+    if (back.length) note([`These students were in the class list but not in the gradebook of ${c}, so they were added: ${back.join(', ')}. That's expected if the list was changed outside GradingDesk. If any of them had points before, check their grades.`]);
   };
   const loadCounts = async (c: string, a: string) => {
     const [r, l] = await Promise.all([invoke('assignment:read', c, a), invoke('assignment:linked', c, a)]);
@@ -229,11 +229,12 @@ export default function App() {
     try { for (const n of names) await invoke('assignment:unlink', course, assignment, n); } finally { await refreshLinks(); }
   });
   const importCsv = () => change(async () => {
-    const file = await invoke('fs:pick-file', [{ name: 'CSV', extensions: ['csv'] }]); if (file) await replaceList(await invoke('fs:read-text', file));
+    const file = await invoke('fs:pick-file', [{ name: 'CSV', extensions: ['csv'] }]); if (file && await replaceList(await invoke('fs:read-text', file)) === 'same') note([`${className} already has exactly these students, so nothing changed.`]);
   });
   // Shows what would change and asks first. False if the answer was no.
-  const replaceList = async (text: string): Promise<boolean> => {
+  const replaceList = async (text: string): Promise<'same' | boolean> => {
     const p = await invoke('manifest:preview', course, className, text);
+    if (![p.added, p.removed, p.renamed, p.issues].some(x => x.length)) return 'same';
     const ids = (list: ManifestEntry[]) => list.map(e => `${e.student_id} ${e.name}`).join(', ') || 'none';
     const renamed = p.renamed.map((r: any) => `${r.student_id}: ${r.oldName} → ${r.newName}`).join(', ') || 'none';
     if (!confirm(`Update ${className}?\nAdded: ${ids(p.added)}\nRemoved: ${ids(p.removed)}\nRenamed: ${renamed}${p.issues.length ? `\nIssues: ${p.issues.map((i: any) => i.message).join('; ')}` : ''}`)) return false;
