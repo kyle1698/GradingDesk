@@ -363,7 +363,7 @@ export default function App() {
   const totalMax = questions.reduce((s, x) => s + (key.maxPoints[x.id] ?? 0), 0);
   const q = grading ? questions[grading.qIndex] : undefined;
   return <div className="app">
-    <header><h1>GradeDesk</h1>
+    <header><h1>GradingDesk</h1>
       <span className="ws">Workspace: {ws.path}</span>
       <button onClick={() => switchWorkspace('workspace:open')}>Open workspace</button><button onClick={() => switchWorkspace('workspace:new')}>New workspace</button><button onClick={() => switchWorkspace('workspace:reset')}>Reset to default</button><button onClick={resetLayout}>Reset layout</button>
       <div className="recents"><button onClick={() => setRecentsOpen(o => !o)}>Recent ▾</button>

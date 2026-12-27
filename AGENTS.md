@@ -1,4 +1,4 @@
-# GradeDesk — agent notes
+# GradingDesk — agent notes
 
 ## What it is
 
@@ -57,4 +57,4 @@ npm run build   # tsc + vite
 npm start       # launch (needs Electron binary; approve install scripts if missing)
 ```
 
-Unit tests cover `src/core` only, so run the app for anything else. Test with 2+ graded assignments: single-assignment tests hid a column-order bug. Screenshot: `node scripts/seed-demo.mjs /tmp/gd` then `GRADEDESK_SCREENSHOT=/tmp/gd.png npx electron . --user-data-dir=/tmp/gd`.
+Unit tests cover `src/core` only, so run the app for anything else. Test with 2+ graded assignments: single-assignment tests hid a column-order bug. Screenshot: `node scripts/seed-demo.mjs /tmp/gd` then `GRADINGDESK_SCREENSHOT=/tmp/gd.png npx electron . --user-data-dir=/tmp/gd`.

@@ -1,7 +1,7 @@
 {
-  "name": "gradedesk",
+  "name": "gradingdesk",
   "version": "1.0.0",
-  "description": "GradeDesk: offline manual grading app",
+  "description": "GradingDesk: offline manual grading app",
   "main": "dist-electron/src/main/main.js",
   "scripts": {
     "dev": "vite",
@@ -12,16 +12,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kyle1698/GradeDesk.git"
+    "url": "git+https://github.com/kyle1698/gradingApp.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/kyle1698/GradeDesk/issues"
+    "url": "https://github.com/kyle1698/gradingApp/issues"
   },
-  "homepage": "https://github.com/kyle1698/GradeDesk#readme",
+  "homepage": "https://github.com/kyle1698/gradingApp#readme",
   "dependencies": {
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38",
@@ -40,11 +40,12 @@
     "vitest": "^3.2.7"
   },
   "build": {
-    "appId": "com.gradedesk.app",
-    "productName": "GradeDesk",
+    "appId": "com.gradingdesk.app",
+    "productName": "GradingDesk",
     "files": [
       "dist/**",
       "dist-electron/**",
+      "build/icon.png",
       "package.json"
     ],
     "mac": {

@@ -1,4 +1,4 @@
-# GradeDesk
+# GradingDesk
 
 **D**igital **E**valuation with **S**ide-by-side **K**eys. Offline desktop app for grading by hand: each student answer appears next to the key, and you type the points. No auto grading, no network, no telemetry.
 

@@ -1,6 +1,6 @@
 // Navigator sizing: draggable height and column widths, saved in localStorage.
 import { useCallback, useEffect, useRef, useState } from 'react';
-const COLUMNS = 4, MIN = 160, HANDLES = 5 * (COLUMNS - 1), STORE = 'GradeDesk.layout'; // the window's minWidth in main.ts leaves room for every column at MIN
+const COLUMNS = 4, MIN = 160, HANDLES = 5 * (COLUMNS - 1), STORE = 'GradingDesk.layout'; // the window's minWidth in main.ts leaves room for every column at MIN
 type Layout = { navHeight: number; colWidths: number[] };
 
 // Each column keeps its width where possible, always leaving MIN for those after it; the last takes the remainder.

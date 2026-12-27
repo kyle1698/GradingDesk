@@ -57,7 +57,7 @@ async function loadSettings(): Promise<Settings> {
   catch {
     // Settings only hold the last workspace and recents, so start fresh, but say so and keep the bad file.
     await fs.rename(settingsFile(), `${settingsFile()}.damaged`);
-    dialog.showErrorBox('GradeDesk settings were damaged', `Your recent workspaces list was reset. The old file was kept as ${settingsFile()}.damaged. No courses or grades were changed.`);
+    dialog.showErrorBox('GradingDesk settings were damaged', `Your recent workspaces list was reset. The old file was kept as ${settingsFile()}.damaged. No courses or grades were changed.`);
     return {};
   }
 }
@@ -486,14 +486,15 @@ function rememberWindow(w: BrowserWindow) {
   const soon = () => { clearTimeout(timer); timer = setTimeout(save, 500); }; // also saves without a clean quit
   w.on('resize', soon); w.on('move', soon); w.on('close', save);
 }
+const iconFile = () => path.join(__dirname, '../../../build/icon.png'); // installers get theirs from the same file, through electron-builder
 function createWindow() {
   const state = loadWindowState();
-  const w = new BrowserWindow({ width: 1280, height: 860, ...state?.bounds, minWidth: 700, minHeight: 400, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+  const w = new BrowserWindow({ width: 1280, height: 860, ...state?.bounds, minWidth: 700, minHeight: 400, icon: iconFile(), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
   mainWin = w;
   if (state?.maximized) w.maximize();
   rememberWindow(w);
   if (process.env.VITE_DEV_SERVER_URL) w.loadURL(process.env.VITE_DEV_SERVER_URL); else w.loadFile(path.join(__dirname, '../../../dist/index.html'));
-  const shot = process.env.GRADEDESK_SCREENSHOT;
+  const shot = process.env.GRADINGDESK_SCREENSHOT;
   if (shot) w.webContents.on('did-finish-load', async () => {
     await new Promise(r => setTimeout(r, 800));
     await fs.writeFile(shot, (await w.webContents.capturePage()).toPNG());
@@ -501,9 +502,10 @@ function createWindow() {
   });
 }
 app.whenReady().then(async () => {
+  if (!app.isPackaged) app.dock?.setIcon(iconFile()); // `npm start` runs inside Electron's own app, which has Electron's icon
   const s = await loadSettings();
   if (s.workspace && existsSync(s.workspace)) currentRoot = s.workspace;
-  else if (s.workspace) dialog.showErrorBox('Workspace not found', `${s.workspace} is missing, so GradeDesk opened the default workspace. If it is on another drive, connect it and use Open workspace.`);
+  else if (s.workspace) dialog.showErrorBox('Workspace not found', `${s.workspace} is missing, so GradingDesk opened the default workspace. If it is on another drive, connect it and use Open workspace.`);
   await fs.mkdir(currentRoot, { recursive: true });
   createWindow();
 });
