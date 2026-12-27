@@ -7,7 +7,7 @@ import { constants, existsSync, readFileSync, writeFileSync, promises as fs } fr
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, recheckAll, confirmAllRechecks, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import { ALIGN_VERSION, type PageFit } from '../core/align';
 import { validateMarks, type Stroke } from '../core/marks';
@@ -239,8 +239,8 @@ handle('assignment:linked', async (course: string, assignment: string) => {
     const withPdf = new Set(matchPdfs(entries, await listDir(path.join(assignmentDir(course, assignment), name))).matched.map(m => m.entry.student_id));
     const segs = new Map(book.rows.filter(r => r.class === name).map(r => [r.student_id, r.segments[assignment]]));
     const given = entries.filter(e => segs.get(e.student_id)?.present || withPdf.has(e.student_id));
-    const done = questions.length ? given.filter(e => !segs.get(e.student_id)?.stale && gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
-    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length });
+    const done = questions.length ? given.filter(e => !segs.get(e.student_id)?.recheck.length && gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
+    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length, recheck: [...segs.values()].filter(s => s?.recheck.length).map(s => s.recheck) });
   }
   return out;
 });
@@ -348,14 +348,16 @@ handle('grade:list', async (course: string, assignment: string, className: strin
   for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];
   return out;
 });
-handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>, marks?: unknown, rechecked = false) => {
+handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>, marks?: unknown, confirmed?: string) => {
   const book = await loadBook(course); const def = book.defs[assignment];
   if (!def?.questions.length) throw new Error('Draw the question boxes before grading.');
   const allowOverride = !!(await submissionFile(course, assignment, className, student_id)); // a PDF makes an N/A (late) student gradable
-  upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride, rechecked });
+  upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride, confirmed });
   if (marks !== undefined) await atomicWrite(marksFile(course, assignment, className, student_id), JSON.stringify({ strokes: validateMarks({ strokes: marks }) }));
   await saveBook(course, book);
 });
+
+handle('recheck:confirm-all', async (course: string, assignment: string) => saveBook(course, confirmAllRechecks(await loadBook(course), assignment)));
 
 // Student submissions
 async function submissionFile(course: string, assignment: string, className: string, student_id: string): Promise<string | null> {
@@ -375,6 +377,14 @@ handle('submissions:plan', async (course: string, assignment: string, files: Pic
   }
   return { matches: out, skipped };
 });
+ipcMain.handle('submissions:ask-replace', async (_e, ids: string[], graded: number, fresh: number) => {
+  const choices = [...(fresh ? [['new', `Add ${fresh} new only`]] : []), ['replace', fresh ? 'Replace and add all' : 'Replace'], ['cancel', 'Cancel']];
+  const { response } = await dialog.showMessageBox(win(), {
+    type: 'question', buttons: choices.map(c => c[1]), defaultId: fresh ? 0 : 1, cancelId: choices.length - 1, message: `${ids.length} student(s) already have a PDF: ${ids.join(', ')}`,
+    detail: `Replacing moves the old PDFs to the trash.${graded ? ` ${graded} already graded: their points stay, marked Recheck.` : ''}`,
+  });
+  return choices[response][0];
+});
 handle('submissions:import', async (course: string, assignment: string, subs: Submission[]) => {
   const book = await loadBook(course);
   const trash = trashPath(root(), `${assignment}-replaced`, new Date().toISOString());
@@ -387,7 +397,7 @@ handle('submissions:import', async (course: string, assignment: string, subs: Su
         // Marks belong to the old pages, so they go with them.
         for (const f of [marksFile(course, assignment, s.className, s.student_id), markedFile(course, assignment, s.className, s.student_id)]) if (existsSync(f)) await fs.rename(f, path.join(trash, s.className, `${path.basename(f, path.extname(f))}${f.endsWith('.json') ? '-marks' : ''}${path.extname(f)}`));
         const seg = book.rows.find(r => r.class === s.className && r.student_id === s.student_id)?.segments[assignment];
-        if (seg && hasPoints(seg)) seg.stale = true; // graded from the old PDF
+        if (seg) recheckAll(seg, book.defs[assignment].questions); // graded from the old PDF
       }
       await atomicCopy(s.path, path.join(dir, `${s.student_id}.pdf`));
     }
@@ -430,7 +440,7 @@ async function markedState(course: string, assignment: string, className: string
   const book = await loadBook(course), def = book.defs[assignment], keyDone = def.questions.length > 0 && !questionsWithoutPoints(def.questions, def.key.maxPoints).length;
   let made: Record<string, string> = {}; const text = await ifMissing(fs.readFile(madeFile(course, assignment, className), 'utf8'), '{}');
   try { made = JSON.parse(text); } catch (e) { console.warn('The list of finished marked PDFs was damaged; they will all be rewritten.', e); }
-  return { def, made, finished: keyDone ? book.rows.filter(r => r.class === className && !r.segments[assignment]?.stale && gradedQuestions(r.segments[assignment], def.questions) === def.questions.length) : [] };
+  return { def, made, finished: keyDone ? book.rows.filter(r => r.class === className && !r.segments[assignment]?.recheck.length && gradedQuestions(r.segments[assignment], def.questions) === def.questions.length) : [] };
 }
 async function markedInput(course: string, assignment: string, className: string, student_id: string, def: Defs[string], points: Record<string, string>) {
   const file = await submissionFile(course, assignment, className, student_id); if (!file) return null;

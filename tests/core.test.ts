@@ -46,7 +46,7 @@ describe('workspace', () => {
   it('recents dedupe, cap 5, prune missing', () => { expect(updateRecents(['a','b'], 'A')).toEqual(['A','b']); expect(updateRecents(['1','2','3','4','5'], '6')).toHaveLength(5); expect(pruneRecents(['a','b'], p => p === 'a')).toEqual(['a']); });
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, flagGraded, type Defs } from '../src/core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, flagGraded, confirmAllRechecks, type Defs } from '../src/core/courseGradebook';
 const defs: Defs = { hw1: { questions: qs, key } };
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
@@ -118,7 +118,7 @@ describe('courseGradebook', () => {
     upsertGrade(b, 'A', '3', 'hw1', { q1: '5' }, qs, key); // graded, then the PDF was removed
     const text = serializeCourseGradebook(b, b.defs, (_, id) => id === '2'); const [, one, two, three] = parseCsv(text);
     expect(one.slice(3)).toEqual(['Missing', 'Missing', 'Missing', '20', 'Missing', '']); expect(two.slice(3)).toEqual(['', '', '', '20', '', '']); expect(three.slice(3, 5)).toEqual(['5', '']);
-    const again = parseCourseGradebook(text, b.defs); expect(again.rows[0].segments.hw1).toEqual({ present: true, points: { q1: '', q2: '' }, stale: false });
+    const again = parseCourseGradebook(text, b.defs); expect(again.rows[0].segments.hw1).toEqual({ present: true, points: { q1: '', q2: '' }, recheck: [] });
     upsertGrade(again, 'A', '1', 'hw1', { q1: '1', q2: '2' }, qs, key); expect(parseCsv(serializeCourseGradebook(again, again.defs, () => false))[1].slice(3, 6)).toEqual(['1', '2', '3']);
   });
   it('questions are always in number order, however they were drawn', () => {
@@ -131,22 +131,22 @@ describe('courseGradebook', () => {
       const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2', '3'].map(student_id => ({ student_id, name: 'x' })));
       upsertGrade(b, 'A', '1', 'hw1', { q1: '4', q2: '5' }, qs, key); return upsertGrade(b, 'A', '2', 'hw1', { q2: '6' }, qs, key);
     };
-    const seen = (b: ReturnType<typeof graded>) => b.rows.map(r => [r.segments.hw1.points.q1 ?? '', r.segments.hw1.points.q2 ?? '', r.segments.hw1.stale].join());
+    const seen = (b: ReturnType<typeof graded>) => b.rows.map(r => [r.segments.hw1.points.q1 ?? '', r.segments.hw1.points.q2 ?? '', r.segments.hw1.recheck.join('+')].join());
     it('adding a question keeps every point and needs no recheck, also once it gets max points', () => {
       const b = graded(); expect(pointsLost(b, 'hw1', [...qs, q3])).toEqual({ ids: [], students: 0 });
       applyKey(b, 'hw1', [...qs, q3], key); applyKey(b, 'hw1', [...qs, q3], max3);
-      expect(seen(b)).toEqual(['4,5,false', ',6,false', ',,false']); expect(gradedQuestions(b.rows[0].segments.hw1, [...qs, q3])).toBe(2);
+      expect(seen(b)).toEqual(['4,5,', ',6,', ',,']); expect(gradedQuestions(b.rows[0].segments.hw1, [...qs, q3])).toBe(2);
       expect(parseCourseGradebook(serializeCourseGradebook(b, b.defs, all), b.defs).rows[0].segments.hw1.points).toEqual({ q1: '4', q2: '5', q3: '' });
     });
     it('removing a question erases only its points', () => {
       const b = graded(); expect(pointsLost(b, 'hw1', [qs[0]])).toEqual({ ids: ['q2'], students: 2 }); applyKey(b, 'hw1', [qs[0]], { maxPoints: { q1: 10 } });
-      expect(b.rows.map(r => r.segments.hw1.points)).toEqual([{ q1: '4' }, {}, {}]); expect(b.rows.some(r => r.segments.hw1.stale)).toBe(false);
+      expect(b.rows.map(r => r.segments.hw1.points)).toEqual([{ q1: '4' }, {}, {}]); expect(b.rows.every(r => !r.segments.hw1.recheck.length)).toBe(true);
     });
-    it('changing a box or max points flags only students with points on it', () => {
-      const moved = graded(); applyKey(moved, 'hw1', [{ ...qs[0], region: { ...qs[0].region, x: 0.01 } }, qs[1]], key); expect(seen(moved)).toEqual(['4,5,true', ',6,false', ',,false']);
-      const max = graded(); applyKey(max, 'hw1', qs, { maxPoints: { q1: 10, q2: 7 } }); expect(seen(max)).toEqual(['4,5,true', ',6,true', ',,false']);
-      const same = graded(); applyKey(same, 'hw1', qs, { maxPoints: { q2: 10, q1: 10 } }); expect(seen(same)).toEqual(['4,5,false', ',6,false', ',,false']);
-      const pdf = graded(); flagGraded(pdf, 'hw1'); expect(seen(pdf)).toEqual(['4,5,true', ',6,true', ',,false']);
+    it('changing a box or max points rechecks only that question, for students with points on it', () => {
+      const moved = graded(); applyKey(moved, 'hw1', [{ ...qs[0], region: { ...qs[0].region, x: 0.01 } }, qs[1]], key); expect(seen(moved)).toEqual(['4,5,q1', ',6,', ',,']);
+      const max = graded(); applyKey(max, 'hw1', qs, { maxPoints: { q1: 10, q2: 7 } }); expect(seen(max)).toEqual(['4,5,q2', ',6,q2', ',,']);
+      const same = graded(); applyKey(same, 'hw1', qs, { maxPoints: { q2: 10, q1: 10 } }); expect(seen(same)).toEqual(['4,5,', ',6,', ',,']);
+      const pdf = graded(); flagGraded(pdf, 'hw1'); expect(seen(pdf)).toEqual(['4,5,q1+q2', ',6,q2', ',,']);
     });
   });
   it('max follows the key and is blank until every question has points', () => {
@@ -184,11 +184,21 @@ describe('answer key + stale', () => {
     expect(() => validateAnswerKey({ questions: qs, maxPoints: { q1: -1 } })).toThrow(/non-negative/);
     for (const bad of [null, {}, { questions: qs }, { maxPoints: {} }, { questions: [null], maxPoints: {} }]) expect(() => validateAnswerKey(bad)).toThrow(/Invalid key.json/);
   });
-  it('grade:save clears stale via upsertGrade', () => {
-    const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
-    upsertGrade(b, 'A', '1', 'hw1', { q1: '5' }, qs, key); b.rows[0].segments.hw1.stale = true;
-    upsertGrade(b, 'A', '1', 'hw1', { q2: '5' }, qs, key); expect(b.rows[0].segments.hw1.stale).toBe(true); // one save isn't a recheck
-    upsertGrade(b, 'A', '1', 'hw1', { q2: '5' }, qs, key, { rechecked: true }); expect(b.rows[0].segments.hw1.stale).toBe(false);
+  it('a recheck lists the questions left, survives a reload and clears as they are confirmed', () => {
+    let b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
+    const cell = () => { const [h, r] = parseCsv(serializeCourseGradebook(b, b.defs, all)); return r[h.indexOf('hw1_stale')]; };
+    const reload = () => { b = parseCourseGradebook(serializeCourseGradebook(b, b.defs, all), b.defs); };
+    const confirm = (id: string) => { upsertGrade(b, 'A', '1', 'hw1', {}, qs, b.defs.hw1.key, { confirmed: id }); reload(); };
+    upsertGrade(b, 'A', '1', 'hw1', { q1: '5', q2: '5' }, qs, key); applyKey(b, 'hw1', qs, { maxPoints: { q1: 6, q2: 10 } }); expect(cell()).toBe('q1');
+    confirm('q2'); expect(cell()).toBe('q1'); applyKey(b, 'hw1', qs, { maxPoints: { q1: 6, q2: 9 } }); expect(cell()).toBe('true'); reload();
+    confirm('q1'); expect(cell()).toBe('q2'); applyKey(b, 'hw1', [qs[0]], { maxPoints: { q1: 6 } }); expect(cell()).toBe(''); // deleting the last one left
+  });
+  it('confirm all clears every recheck and keeps the points', () => {
+    const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2'].map(student_id => ({ student_id, name: 'x' }))); for (const id of ['1', '2']) upsertGrade(b, 'A', id, 'hw1', { q1: '5' }, qs, key);
+    flagGraded(b, 'hw1'); confirmAllRechecks(b, 'hw1'); expect(b.rows.map(r => r.segments.hw1)).toEqual(['5', '5'].map(q1 => ({ present: true, points: { q1 }, recheck: [] })));
+  });
+  it('rejects a stale value that names an unknown question', () => {
+    expect(() => parseCourseGradebook('class,student_id,name,q_hw1_q1,q_hw1_q2,hw1_total,hw1_max,hw1_percent,hw1_stale\nA,1,Ann,5,6,11,20,55,q9\n', { hw1: { questions: qs, key } })).toThrow(/Invalid stale value/);
   });
 });
 describe('submissions', () => {
