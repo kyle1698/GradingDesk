@@ -40,7 +40,6 @@ async function invoke(channel: string, ...args: unknown[]): Promise<any> {
   return api.invoke(channel, ...args);
 }
 const errorText = (e: any) => String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
-const losesPoints = (e: unknown) => errorText(e).includes('erases the points');
 const WHOLE: Region = { x: 0, y: 0, width: 1, height: 1 };
 const grow = (r: Region, m: number): Region => ({ x: r.x - m, y: r.y - m, width: r.width + 2 * m, height: r.height + 2 * m });
 const isEmpty = (v?: string) => (v ?? '').trim() === '';
@@ -92,8 +91,11 @@ export default function App() {
   // Key autosave: debounced, one at a time. A change that would erase grades is held for confirmation.
   const pendingSave = useRef<KeySave | null>(null); const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined); const saving = useRef<Promise<boolean>>(Promise.resolve(true));
   const writeKey = async (s: KeySave): Promise<boolean> => {
-    try { await invoke('key:save', s.course, s.assignment, s.doc); setSaveState('Saved'); setHeld(null); }
-    catch (e) { if (losesPoints(e)) { setHeld({ ...s, warning: errorText(e) }); setSaveState('Not saved yet'); } else { setSaveState('Save failed'); note([errorText(e)]); } return false; }
+    try {
+      const warning: string | null = await invoke('key:save', s.course, s.assignment, s.doc);
+      if (warning) { setHeld({ ...s, warning }); setSaveState('Not saved yet'); return false; }
+      setSaveState('Saved'); setHeld(null);
+    } catch (e) { setSaveState('Save failed'); note([errorText(e)]); return false; }
     if (s.course === course && s.assignment === assignment) await attempt(refreshLinks); // a key change can flag graded students
     return true;
   };
@@ -274,10 +276,9 @@ export default function App() {
   const exportKey = () => attempt(async () => { await flushSave(); const dest = await invoke('key:export', course, assignment); if (dest) setSaveState(`Exported to ${dest}`); });
   const importKey = () => change(async () => {
     const dir = await invoke('fs:pick-directory'); if (!dir) return;
-    try { await invoke('key:import', course, assignment, dir); }
-    catch (e) {
-      if (!losesPoints(e)) throw e;
-      if (!confirm(`This key has different questions. ${errorText(e)} Import it?`)) return;
+    const warning: string | null = await invoke('key:import', course, assignment, dir);
+    if (warning) {
+      if (!confirm(`This key has different questions. ${warning} Import it?`)) return;
       await invoke('key:import', course, assignment, dir, { erasePoints: true });
     }
     await loadAssignment(course, assignment); await loadClass(course, assignment, className);

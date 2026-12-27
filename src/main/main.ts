@@ -3,7 +3,7 @@
 // changes one must change the other in the same handler.
 import { createHash } from 'crypto';
 import { app, BrowserWindow, dialog, ipcMain, screen, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
-import { constants, existsSync, readFileSync, writeFileSync, promises as fs } from 'fs';
+import { constants, existsSync, readFileSync, renameSync, writeFileSync, promises as fs } from 'fs';
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
@@ -116,16 +116,17 @@ const bookText = async (course: string, book: CourseBook) => serializeCourseGrad
 const saveBook = async (course: string, book: CourseBook) => atomicWrite(gbFile(course), await bookText(course, book));
 const gradedCount = (book: CourseBook, assignment: string, className?: string) => book.rows.filter(r => (className === undefined || r.class === className) && hasPoints(r.segments[assignment])).length;
 
-async function saveKey(course: string, assignment: string, doc: unknown, opts: { erasePoints?: boolean } = {}) {
+// Null once saved. Otherwise nothing was saved, and the text is a question for the teacher; saving again with erasePoints is a yes.
+async function saveKey(course: string, assignment: string, doc: unknown, opts: { erasePoints?: boolean } = {}): Promise<string | null> {
   const { questions, key } = validateAnswerKey(doc);
   const book = await loadBook(course);
   const lost = pointsLost(book, assignment, questions);
-  if (lost.ids.length && !opts.erasePoints) throw new Error(`Removing ${lost.ids.join(', ')} erases the points on it for ${lost.students} student(s). Points on other questions stay.`);
+  if (lost.ids.length && !opts.erasePoints) return `Removing ${lost.ids.join(', ')} erases the points on it for ${lost.students} student(s). Points on other questions stay.`;
   applyKey(book, assignment, questions, key);
   const csv = await bookText(course, book); // can throw, so do it before writing anything
   const doc2: AnswerKey = { questions, maxPoints: key.maxPoints };
   await atomicWrite(path.join(assignmentDir(course, assignment), 'key.json'), JSON.stringify(doc2, null, 2));
-  await atomicWrite(gbFile(course), csv);
+  await atomicWrite(gbFile(course), csv); return null;
 }
 async function readManifest(course: string, className: string) {
   const text = await ifMissing<string | null>(fs.readFile(manifestFile(course, className), 'utf8'), null);
@@ -313,8 +314,8 @@ ipcMain.handle('key:export', async (_e, course: string, assignment: string) => {
 handle('key:import', async (course: string, assignment: string, dir: string, opts?: { erasePoints?: boolean }) => {
   const def = await readKey(dir);
   if (!def || !existsSync(path.join(dir, 'key.pdf'))) throw new Error(`No key found in ${dir}. Pick a folder that contains key.pdf and key.json.`);
-  await saveKey(course, assignment, { questions: def.questions, maxPoints: def.key.maxPoints }, opts);
-  await replaceKeyPdf(path.join(dir, 'key.pdf'), course, assignment);
+  const warning = await saveKey(course, assignment, { questions: def.questions, maxPoints: def.key.maxPoints }, opts); if (warning) return warning;
+  await replaceKeyPdf(path.join(dir, 'key.pdf'), course, assignment); return null;
 });
 
 // Classes
@@ -549,7 +550,8 @@ function rememberWindow(w: BrowserWindow) {
   let timer: NodeJS.Timeout;
   const save = () => {
     clearTimeout(timer); if (w.isDestroyed()) return;
-    try { writeFileSync(windowFile(), JSON.stringify({ bounds: w.getNormalBounds(), maximized: w.isMaximized() } satisfies WindowState)); }
+    const tmp = `${windowFile()}.tmp`; // then renamed, so being stopped halfway (Ctrl+C) can't leave half a file
+    try { writeFileSync(tmp, JSON.stringify({ bounds: w.getNormalBounds(), maximized: w.isMaximized() } satisfies WindowState)); renameSync(tmp, windowFile()); }
     catch (e) { console.warn('Could not save the window size.', e); }
   };
   const soon = () => { clearTimeout(timer); timer = setTimeout(save, 500); }; // also saves without a clean quit
