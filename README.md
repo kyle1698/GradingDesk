@@ -25,7 +25,7 @@ node node_modules/electron/install.js
 4. **Student work.** Name each PDF with the student ID (`001.pdf`), click *Upload student submissions*, and pick the files or their folder. Select a class first to upload to just that class.
 5. **Grade.** Click *Grade*, type points, press Enter. It moves to the next question, then the next student.
 
-Grades are in `<workspace>/<course>/gradebook.csv`. Deleted items go to `<workspace>/.trash/`. *Export .gda* saves a key (`key.pdf` + `key.json`) to reuse elsewhere.
+Grades are in `<workspace>/<course>/gradebook.csv`. Deleted items go to `<workspace>/.trash/`. *Export key* saves a folder with `key.pdf` and `key.json`; *Import key* loads one, including straight from another assignment's folder.
 
 ## Limits (v1)
 

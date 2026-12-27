@@ -15,17 +15,6 @@ export function validateQuestions(questions: Question[]): string[] {
   }
   return errs;
 }
-export function overlappingRegions(questions: Question[]): string[] {
-  const warns: string[] = [];
-  for (let i = 0; i < questions.length; i++) for (let j = i + 1; j < questions.length; j++) {
-    const a = questions[i], b = questions[j];
-    if (a.page !== b.page) continue;
-    const r1 = a.region, r2 = b.region;
-    if (r1.x < r2.x + r2.width && r2.x < r1.x + r1.width && r1.y < r2.y + r2.height && r2.y < r1.y + r1.height)
-      warns.push(`Regions overlap: ${a.id} and ${b.id} (page ${a.page})`);
-  }
-  return warns;
-}
 export function questionsWithoutPoints(questions: Question[], maxPoints: Record<string, number>): string[] {
   return questions.filter(q => maxPoints[q.id] === undefined).map(q => q.id);
 }

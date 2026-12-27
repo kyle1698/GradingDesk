@@ -7,7 +7,7 @@ import { Column } from './Column';
 import { KeyPage } from './KeyPage';
 import { parsePoints } from '../core/gradebook';
 import { matchPdfs } from '../core/manifest';
-import { validateRegion, overlappingRegions, missingKeyQuestions, questionsWithoutPoints } from '../core/regions';
+import { validateRegion, missingKeyQuestions, questionsWithoutPoints } from '../core/regions';
 import type { Segment } from '../core/courseGradebook';
 import type { PickedFile, Submission } from '../core/submissions';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question, Region } from '../core/types';
@@ -190,7 +190,7 @@ export default function App() {
     const err = validateRegion(region); if (err) { note([err]); return; }
     let n = 1; while (questions.some(q => q.id === `q${n}`)) n++;
     const qs = [...questions, { id: `q${n}`, page, region }];
-    note(overlappingRegions(qs)); editKey(qs, key); // points start empty so a forgotten one is obvious
+    editKey(qs, key); // points start empty so a forgotten one is obvious
   };
   const removeQuestion = (id: string) => { const { [id]: _, ...maxPoints } = key.maxPoints; editKey(questions.filter(q => q.id !== id), { maxPoints }); };
   const commitMax = (id: string, input: HTMLInputElement) => {
@@ -209,14 +209,14 @@ export default function App() {
     if (!held) return; await invoke('key:save', held.course, held.assignment, held.doc, { resetGrades: true });
     await loadAssignment(held.course, held.assignment, true); await loadClass(course, assignment, className); setSaveState('Saved');
   });
-  const exportGda = () => attempt(async () => { await flushSave(); const dest = await invoke('gda:export', course, assignment); if (dest) setSaveState(`Exported to ${dest}`); });
-  const importGda = () => change(async () => {
+  const exportKey = () => attempt(async () => { await flushSave(); const dest = await invoke('key:export', course, assignment); if (dest) setSaveState(`Exported to ${dest}`); });
+  const importKey = () => change(async () => {
     const dir = await invoke('fs:pick-directory'); if (!dir) return;
-    try { await invoke('gda:import', course, assignment, dir); }
+    try { await invoke('key:import', course, assignment, dir); }
     catch (e) {
       if (!needsReset(e)) throw e;
-      if (!confirm(`This bundle has different questions. Importing it clears the grades of ${gradedCount} student(s) for ${assignment}. Continue?`)) return;
-      await invoke('gda:import', course, assignment, dir, { resetGrades: true });
+      if (!confirm(`This key has different questions. Importing it clears the grades of ${gradedCount} student(s) for ${assignment}. Continue?`)) return;
+      await invoke('key:import', course, assignment, dir, { resetGrades: true });
     }
     await loadAssignment(course, assignment); await loadClass(course, assignment, className);
   });
@@ -364,8 +364,8 @@ export default function App() {
         </form>
       </section>}
       {assignment && !grading && <section><h3>Key {saveState && <span className="badge">{saveState === 'Saved' && !keyDone ? 'Draft saved' : saveState}</span>}</h3>
-        {!keyOpen && hasKeyPdf && <p>✓ {questions.length} question(s) · Total points {totalMax} · {keyPages} page(s) <button onClick={() => setKeyOpen(true)}>Edit key</button> <button onClick={exportGda}>Export .gda</button></p>}
-        {(keyOpen || !hasKeyPdf) && <p><button onClick={uploadKey}>{hasKeyPdf ? 'Replace key PDF' : 'Upload key PDF'}</button> <button onClick={importGda}>Import .gda</button> <button disabled={!hasKeyPdf || !keyDone} onClick={exportGda}>Export .gda</button></p>}
+        {!keyOpen && hasKeyPdf && <p>✓ {questions.length} question(s) · Total points {totalMax} · {keyPages} page(s) <button onClick={() => setKeyOpen(true)}>Edit key</button> <button onClick={exportKey}>Export key</button></p>}
+        {(keyOpen || !hasKeyPdf) && <p><button onClick={uploadKey}>{hasKeyPdf ? 'Replace key PDF' : 'Upload key PDF'}</button> <button onClick={importKey}>Import key</button> <button disabled={!hasKeyPdf || !keyDone} onClick={exportKey}>Export key</button></p>}
         {keyOpen && hasKeyPdf && <div className="key-editor">
           <div>{keyImgs.map((img, i) => <div key={i}>{keyPages > 1 && <h4>Page {i + 1} of {keyPages}</h4>}<KeyPage image={img} page={i + 1} questions={questions} onDraw={r => addQuestion(i + 1, r)} /></div>)}</div>
           <div className="key-list"><p>Drag a box around each question.</p>

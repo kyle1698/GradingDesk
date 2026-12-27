@@ -1,15 +1,16 @@
 // Main process: all file access, one IPC handler per action.
 // Assumes gradebook.csv columns always match assignments/*/key.json, so anything that
 // changes one must change the other in the same handler.
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
-import { constants, existsSync, promises as fs } from 'fs';
+import { app, BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
+import { constants, existsSync, readFileSync, writeFileSync, promises as fs } from 'fs';
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs } from '../core/manifest';
 import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
-import { validateAnswerKey } from '../core/bundle';
+import { validateAnswerKey } from '../core/answerKey';
+import { usableWindowState, type WindowState } from '../core/windowState';
 import { planSubmissions, type PickedFile, type Submission } from '../core/submissions';
 
 type Settings = { workspace?: string; recents?: string[] };
@@ -242,22 +243,23 @@ handle('key:upload-pdf', async (src: string, course: string, assignment: string)
   await assertDir(assignmentDir(course, assignment), 'Assignment');
   await atomicCopy(src, path.join(assignmentDir(course, assignment), 'key.pdf'));
 });
-ipcMain.handle('gda:export', async (_e, course: string, assignment: string) => {
+// An exported key is a plain folder holding key.pdf and key.json.
+ipcMain.handle('key:export', async (_e, course: string, assignment: string) => {
   const base = assignmentDir(course, assignment); const files = ['key.pdf', 'key.json'];
   for (const f of files) if (!existsSync(path.join(base, f))) throw new Error(`Cannot export: missing ${f}`);
-  const r = await dialog.showSaveDialog(win(), { title: 'Export .gda bundle', defaultPath: `${assignment}.gda` });
-  if (r.canceled || !r.filePath) return null;
-  const dest = r.filePath.endsWith('.gda') ? r.filePath : `${r.filePath}.gda`;
-  if (existsSync(dest)) {
-    const c = await dialog.showMessageBox(win(), { type: 'warning', buttons: ['Cancel', 'Overwrite'], defaultId: 0, cancelId: 0, message: `Replace the key in the existing bundle ${dest}?` });
+  const { canceled, filePath: dest } = await dialog.showSaveDialog(win(), { title: 'Export key', defaultPath: `${assignment} key`, buttonLabel: 'Export' });
+  if (canceled || !dest) return null;
+  if (!path.relative(root(), dest).startsWith('..') && !path.isAbsolute(path.relative(root(), dest))) throw new Error('Export the key to a folder outside the workspace. To reuse it in another assignment here, use Import key there.'); // could overwrite another assignment's key behind the gradebook's back
+  if (files.some(f => existsSync(path.join(dest, f)))) {
+    const c = await dialog.showMessageBox(win(), { type: 'warning', buttons: ['Cancel', 'Replace'], defaultId: 0, cancelId: 0, message: `Replace the key already in ${dest}?` });
     if (c.response !== 1) return null;
   }
   for (const f of files) await atomicCopy(path.join(base, f), path.join(dest, f));
   return dest;
 });
-handle('gda:import', async (course: string, assignment: string, dir: string, opts?: { resetGrades?: boolean }) => {
+handle('key:import', async (course: string, assignment: string, dir: string, opts?: { resetGrades?: boolean }) => {
   const def = await readKey(dir);
-  if (!def || !existsSync(path.join(dir, 'key.pdf'))) throw new Error('Invalid .gda bundle: it must contain key.pdf and key.json.');
+  if (!def || !existsSync(path.join(dir, 'key.pdf'))) throw new Error(`No key found in ${dir}. Pick a folder that contains key.pdf and key.json.`);
   await saveKey(course, assignment, { questions: def.questions, maxPoints: def.key.maxPoints }, opts);
   await atomicCopy(path.join(dir, 'key.pdf'), path.join(assignmentDir(course, assignment), 'key.pdf'));
 });
@@ -389,9 +391,30 @@ handle('trash:restore', async (entry: string) => {
   await fs.rename(src, courseDir(name)); return name;
 });
 
+// Window size and position, kept apart from settings.json so the two never overwrite each other.
+// Only cosmetic, so a problem here is logged and the default size is used.
+const windowFile = () => path.join(app.getPath('userData'), 'window.json');
+function loadWindowState(): WindowState | null {
+  if (!existsSync(windowFile())) return null;
+  try { return usableWindowState(JSON.parse(readFileSync(windowFile(), 'utf8')), screen.getAllDisplays().map(d => d.workArea)); }
+  catch (e) { console.warn('Saved window size was unreadable; using the default.', e); return null; }
+}
+function rememberWindow(w: BrowserWindow) {
+  let timer: NodeJS.Timeout;
+  const save = () => {
+    clearTimeout(timer); if (w.isDestroyed()) return;
+    try { writeFileSync(windowFile(), JSON.stringify({ bounds: w.getNormalBounds(), maximized: w.isMaximized() } satisfies WindowState)); }
+    catch (e) { console.warn('Could not save the window size.', e); }
+  };
+  const soon = () => { clearTimeout(timer); timer = setTimeout(save, 500); }; // also saves without a clean quit
+  w.on('resize', soon); w.on('move', soon); w.on('close', save);
+}
 function createWindow() {
-  const w = new BrowserWindow({ width: 1280, height: 860, minWidth: 500, minHeight: 400, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+  const state = loadWindowState();
+  const w = new BrowserWindow({ width: 1280, height: 860, ...state?.bounds, minWidth: 500, minHeight: 400, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
   mainWin = w;
+  if (state?.maximized) w.maximize();
+  rememberWindow(w);
   if (process.env.VITE_DEV_SERVER_URL) w.loadURL(process.env.VITE_DEV_SERVER_URL); else w.loadFile(path.join(__dirname, '../../../dist/index.html'));
   const shot = process.env.GRADEDESK_SCREENSHOT;
   if (shot) w.webContents.on('did-finish-load', async () => {

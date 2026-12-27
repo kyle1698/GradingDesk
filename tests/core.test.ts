@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { parseCsv, toCsv } from '../src/core/csv';
 import { parseManifest, matchPdfs } from '../src/core/manifest';
 import { validateName } from '../src/core/names';
-import { validateRegion, overlappingRegions, missingKeyQuestions } from '../src/core/regions';
+import { validateRegion, missingKeyQuestions } from '../src/core/regions';
 import { parsePoints } from '../src/core/gradebook';
+import { usableWindowState } from '../src/core/windowState';
 import { planSubmissions } from '../src/core/submissions';
 import type { Question, KeyDoc } from '../src/core/types';
 
@@ -27,7 +28,7 @@ describe('csv/manifest', () => {
 });
 describe('names/regions', () => {
   it('rejects separators and reserved names', () => { expect(validateName('a/b')).not.toBeNull(); expect(validateName('CON')).not.toBeNull(); expect(validateName('.trash')).not.toBeNull(); expect(validateName('classA')).toBeNull(); });
-  it('region validation and overlap warning', () => { expect(validateRegion({ x: 0, y: 0, width: 0, height: .5 })).not.toBeNull(); expect(overlappingRegions([{ id: 'a', page: 1, region: { x: 0, y: 0, width: .6, height: .5 } }, { id: 'b', page: 1, region: { x: .5, y: 0, width: .5, height: .5 } }])).toHaveLength(1); });
+  it('region validation', () => { expect(validateRegion({ x: 0, y: 0, width: 0, height: .5 })).not.toBeNull(); });
   it('missing key pages', () => { expect(missingKeyQuestions([{ id: 'q2', page: 2, region: { x: 0, y: 0, width: .5, height: .5 } }], 1)).toHaveLength(1); });
 });
 describe('gradebook', () => {
@@ -115,9 +116,9 @@ describe('courseGradebook', () => {
     expect(() => parseCourseGradebook(serializeCourseGradebook((() => { const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]); return b; })(), defs).replace(/"A","1","A"/, '"A","1","A"\r\n"A","1","A"'), defs)).toThrow(/Duplicate/);
   });
 });
-import { validateAnswerKey } from '../src/core/bundle';
-describe('bundle + stale', () => {
-  it('validates bundle, rejects bad regions/dup ids/unknown max', () => {
+import { validateAnswerKey } from '../src/core/answerKey';
+describe('answer key + stale', () => {
+  it('validates key.json, rejects bad regions/dup ids/unknown max', () => {
     expect(validateAnswerKey({ questions: qs, maxPoints: key.maxPoints }).questions).toHaveLength(2);
     expect(() => validateAnswerKey({ questions: [{ id: 'q1', page: 0, region: { x: 0, y: 0, width: 2, height: 1 } }], maxPoints: {} })).toThrow(/page must be/);
     expect(() => validateAnswerKey({ questions: qs, maxPoints: { q9: 5 } })).toThrow(/unknown question/);
@@ -142,5 +143,18 @@ describe('submissions', () => {
     expect(matches).toEqual([]); expect(skipped).toHaveLength(5);
     expect(skipped.join('\n')).toMatch(/001.pdf: matches more than one/); expect(skipped.join('\n')).toMatch(/more than one file for student 9/);
     expect(planSubmissions(pick('001.pdf'), [classes[0]]).matches).toHaveLength(1);
+  });
+});
+describe('window state', () => {
+  const laptop = { x: 0, y: 25, width: 1440, height: 875 }, external = { x: 1440, y: 0, width: 1920, height: 1080 };
+  const onExternal = { bounds: { x: 1600, y: 50, width: 1000, height: 700 }, maximized: false };
+  it('restores a visible window, including on a second screen', () => {
+    expect(usableWindowState(onExternal, [laptop, external])).toEqual(onExternal);
+    expect(usableWindowState({ bounds: { x: 0, y: 25, width: 1440, height: 875 }, maximized: true }, [laptop])?.maximized).toBe(true);
+  });
+  it('falls back when the screen is gone or the file is bad', () => {
+    expect(usableWindowState(onExternal, [laptop])).toBeNull();
+    expect(usableWindowState({ bounds: { x: 0, y: 890, width: 800, height: 600 }, maximized: false }, [laptop])).toBeNull();
+    for (const bad of [null, {}, { bounds: { x: 0, y: 25, width: 'wide', height: 5 } }, { bounds: { x: 0, y: 25, width: 0, height: 0 } }]) expect(usableWindowState(bad, [laptop])).toBeNull();
   });
 });
