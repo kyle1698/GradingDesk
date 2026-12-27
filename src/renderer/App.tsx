@@ -620,8 +620,7 @@ export default function App() {
       </section>}
     </div>
     </div>
-    {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)}
-      onCurve={a => { setFormatFor(null); void visit({ view: 'gradebook', course: formatFor.course, place: { ...COURSE_LEVEL, assignment: a ?? '', chart: true } }); }} />}
+    {formatFor && <GradeFormatDialog {...formatFor} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
     {sectionFor && format && <SectionDialog assignment={sectionFor} sections={format.sections.map(s => s.name)} onSave={createInSection} onClose={() => setSectionFor('')} />}
   </div>;
 }

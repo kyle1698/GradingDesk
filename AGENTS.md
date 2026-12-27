@@ -55,7 +55,7 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 - Every move between pages goes through `visit()` in `App.tsx`, which keeps the back/forward trail and asks about unsaved work. The grading view's own selections aren't in the trail, only students opened from the gradebook.
 - ⌘Z: pen strokes in the grading view, key edits in the key editor (`shortcut()`). Typing in a field undoes itself. Key undo is dropped whenever the key is reloaded, because erased points can't come back.
 - Curves (`src/core/curve.ts`): one per assignment (`curve`) and one for finals (`finalCurve`), saved as the rule, so results follow the scores. Order: assignment curves → sections → final → final curve. They use `Graded` work only, never lower a grade, and stop at 100% unless `over100`. A curve always covers every class: worked out per class by default, or from all of them together with `lump`. Finals made only of missing work (`hasGradedWork()`) and classes with nothing above 0% aren't curved. Kinds: `topAdd` and `average` add the same to everyone, until the top score is 100% or the average hits a target; `top` multiplies until the top score is 100%.
-- `GradeFormatDialog.tsx` (*Grade settings*) edits everything in `grade_format.json` except a curve's details: *Add*/*Edit* go to `CurvePage.tsx`, where the charts are, and a curve there is a preview until *Apply*.
+- *Grade settings* (`GradeFormatDialog.tsx`) edits everything in `grade_format.json`. The *Distribution & Curves* page (`CurvePage.tsx`) edits one curve next to its charts, as a preview until *Apply*. Both use `CurveFields.tsx`. The page's *Show* list uses `appearance: base-select` so options can have a badge.
 
 ## Straightening
 
