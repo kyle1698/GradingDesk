@@ -26,7 +26,7 @@ export function Gradebook({ data, course, courses, place, setPlace, onCourse, on
       {course && <><select aria-label="Class" value={place.cls} onChange={e => setPlace({ ...place, cls: e.target.value })}><option value="">All classes</option>{classes.map(c => <option key={c}>{c}</option>)}</select>
         <button onClick={onFormat}>Grade settings</button>
         {(assignment || student) && <button onClick={() => setPlace({ ...COURSE_LEVEL, cls: place.cls, chart: place.chart && !student })}>All assignments</button>}
-        {!student && <span className="tools" role="tablist">{[false, true].map(c => <button key={String(c)} role="tab" aria-selected={c === place.chart} className={c === place.chart ? 'on' : ''} onClick={() => { if (c !== place.chart) setPlace({ ...place, chart: c }); }}>{c ? 'Distribution' : 'Table'}</button>)}</span>}</>}
+        {!student && <span className="tools" role="tablist">{[false, true].map(c => <button key={String(c)} role="tab" aria-selected={c === place.chart} className={c === place.chart ? 'on' : ''} onClick={() => { if (c !== place.chart) setPlace({ ...place, chart: c }); }}>{c ? 'Distribution & Curves' : 'Table'}</button>)}</span>}</>}
     </div>
     {course && <>
       {data.problem && <p className="notice">No final grades yet: {data.problem} <button onClick={onFormat}>Open grade settings</button></p>}
