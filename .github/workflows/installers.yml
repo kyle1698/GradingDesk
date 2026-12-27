@@ -51,8 +51,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { path: files, merge-multiple: true }
       - run: |
+          mapfile -t installers < <(find files -name '*.dmg' -o -name '*.exe' | sort)
+          printf '%s\n' "${installers[@]}"
+          if [ "${#installers[@]}" != 3 ]; then echo "::error::Expected 3 installers (Windows, Mac arm64, Mac x64), found ${#installers[@]}."; exit 1; fi
           tag="v$(node -p "require('./package.json').version")"
           state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           if [ "$state" = false ]; then echo "::error::$tag is already published. Raise the version in package.json first."; exit 1; fi
           if [ "$state" = true ]; then gh release delete "$tag" --yes; fi
-          gh release create "$tag" files/*.dmg files/*.exe --draft --prerelease --target "$GITHUB_SHA" --title "GradingDesk ${tag#v}" --notes-file .github/release-notes.md
+          gh release create "$tag" "${installers[@]}" --draft --prerelease --target "$GITHUB_SHA" --title "GradingDesk ${tag#v}" --notes-file .github/release-notes.md
