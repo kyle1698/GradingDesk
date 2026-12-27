@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseCsv, toCsv } from '../src/core/csv';
-import { parseManifest, matchPdfs } from '../src/core/manifest';
+import { parseManifest, matchPdfs, sharedIds } from '../src/core/manifest';
 import { validateName } from '../src/core/names';
 import { validateRegion, missingKeyQuestions } from '../src/core/regions';
 import { parsePoints } from '../src/core/gradebook';
@@ -12,6 +12,11 @@ const qs: Question[] = [{ id: 'q1', page: 1, region: { x: 0, y: 0, width: .5, he
 const key: KeyDoc = { maxPoints: { q1: 10, q2: 10 } };
 
 describe('csv/manifest', () => {
+  it('finds students in more than one class, ignoring case', () => {
+    const cls = (name: string, ...ids: string[]) => ({ name, entries: ids.map(student_id => ({ student_id, name: 'x' })) });
+    expect(sharedIds([cls('A', '01', 'b2'), cls('B', '1', '03')])).toEqual([]); // 01 and 1 are different IDs
+    expect(sharedIds([cls('A', '01', 'b2', '04'), cls('B', '01', 'B2'), cls('C', '04')])).toEqual([{ classes: ['A', 'B'], ids: ['01', 'b2'] }, { classes: ['A', 'C'], ids: ['04'] }]);
+  });
   it('tolerates BOM/CRLF/quoted commas, preserves leading zeros', () => {
     const { entries, issues } = parseManifest('\ufeffstudent_id,name\r\n"00123","Doe, Jane"\r\n\r\n');
     expect(entries).toEqual([{ student_id: '00123', name: 'Doe, Jane' }]); expect(issues).toEqual([]);

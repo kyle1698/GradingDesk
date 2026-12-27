@@ -12,12 +12,26 @@ export function parseManifest(text: string): { entries: ManifestEntry[]; issues:
   for (const r of rows.slice(1)) {
     const id = (r[si] ?? '').trim(), name = (r[ni] ?? '').trim();
     if (!id) { issues.push({ kind: 'blank-id', message: 'Row with blank student_id skipped.' }); continue; }
-    if (seen.has(id)) issues.push({ kind: 'duplicate-id', message: `Duplicate student_id: ${id}`, student_id: id });
-    seen.add(id);
+    if (seen.has(id.toLowerCase())) issues.push({ kind: 'duplicate-id', message: `Duplicate student_id: ${id}`, student_id: id });
+    seen.add(id.toLowerCase());
     if (!name) issues.push({ kind: 'blank-name', message: `Blank name for student_id ${id}`, student_id: id });
     entries.push({ student_id: id, name }); // string only: leading zeros preserved
   }
   return { entries, issues };
+}
+// A student belongs to one class per course. Lists the IDs shared by each set of classes, ignoring case like PDF matching does.
+export function sharedIds(classes: { name: string; entries: ManifestEntry[] }[]): { classes: string[]; ids: string[] }[] {
+  const byId = new Map<string, { id: string; classes: string[] }>();
+  for (const c of classes) for (const { student_id } of c.entries) {
+    const k = student_id.toLowerCase(), hit = byId.get(k) ?? { id: student_id, classes: [] };
+    if (!hit.classes.includes(c.name)) hit.classes.push(c.name); byId.set(k, hit);
+  }
+  const groups = new Map<string, { classes: string[]; ids: string[] }>();
+  for (const { id, classes: names } of byId.values()) {
+    if (names.length < 2) continue;
+    const k = JSON.stringify(names), group = groups.get(k) ?? { classes: names, ids: [] }; group.ids.push(id); groups.set(k, group);
+  }
+  return [...groups.values()];
 }
 export function manifestToCsv(entries: ManifestEntry[]): string {
   return toCsv([['student_id', 'name'], ...entries.map(e => [e.student_id, e.name])]);

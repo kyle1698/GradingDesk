@@ -6,7 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, screen, shell, type IpcMainInvokeE
 import { constants, existsSync, readFileSync, writeFileSync, promises as fs } from 'fs';
 import path from 'path';
 import { validateName } from '../core/names';
-import { parseManifest, manifestToCsv, matchPdfs } from '../core/manifest';
+import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
 import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, resetAssignmentGrades, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import { ALIGN_VERSION, type PageFit } from '../core/align';
@@ -122,8 +122,20 @@ async function readManifest(course: string, className: string) {
 function parseImport(csvText: string) {
   const r = parseManifest(csvText);
   if (r.issues.some(i => i.kind === 'missing-headers')) throw new Error('Manifest requires student_id and name headers.');
-  const seen = new Set<string>();
-  return { issues: r.issues, entries: r.entries.filter(e => !seen.has(e.student_id) && seen.add(e.student_id)) }; // first occurrence wins; duplicates are in issues
+  const repeated = [...new Set(r.issues.filter(i => i.kind === 'duplicate-id').map(i => i.student_id))];
+  if (repeated.length) throw new Error(`Can't import: the file lists these student IDs more than once: ${repeated.join(', ')}.`);
+  return r;
+}
+async function readClasses(course: string) {
+  const names = (await listDir(path.join(courseDir(course), 'manifests'))).filter(f => /\.csv$/i.test(f)).map(f => f.replace(/\.csv$/i, '')).sort();
+  const out = []; for (const name of names) out.push({ name, entries: (await readManifest(course, name)).entries });
+  return out;
+}
+// Throws if anyone in `entries` is already in another class of the course.
+async function assertOneClassEach(course: string, className: string, entries: ManifestEntry[]) {
+  const others = (await readClasses(course)).filter(c => c.name !== className);
+  const clashes = others.flatMap(c => sharedIds([c, { name: className, entries }]).map(s => `${s.ids.join(', ')} (already in ${c.name})`));
+  if (clashes.length) throw new Error(`Can't add these student IDs to ${className}: ${clashes.join('; ')}. A student can only be in one class per course.`);
 }
 
 // Every change reads files, edits, then writes them back, so handlers run one at a time.
@@ -304,13 +316,14 @@ handle('class:delete', async (course: string, className: string) => {
   await saveBook(course, book);
 });
 handle('manifest:read', readManifest);
+handle('course:shared-ids', async (course: string) => sharedIds(await readClasses(course))); // from before imports were checked, or files edited by hand
 handle('manifest:preview', async (course: string, className: string, csvText: string) => {
-  const { entries, issues } = parseImport(csvText);
+  const { entries, issues } = parseImport(csvText); await assertOneClassEach(course, className, entries);
   const { added, removed, renamed } = applyManifestReplace(await loadBook(course), className, (await readManifest(course, className)).entries, entries);
   return { added, removed, renamed, issues };
 });
 handle('manifest:replace', async (course: string, className: string, csvText: string) => {
-  const { entries } = parseImport(csvText);
+  const { entries } = parseImport(csvText); await assertOneClassEach(course, className, entries);
   const { book } = applyManifestReplace(await loadBook(course), className, (await readManifest(course, className)).entries, entries);
   await atomicWrite(manifestFile(course, className), manifestToCsv(entries));
   await saveBook(course, book);
@@ -454,6 +467,7 @@ handle('trash:restore', async (entry: string) => {
   if (existsSync(rowsFile)) {
     const meta = JSON.parse(await fs.readFile(rowsFile, 'utf8')); const manifest = manifestFile(meta.course, meta.className);
     if (existsSync(manifest)) throw new Error(`Restore collision: class already exists: ${meta.className}`);
+    if (existsSync(path.join(src, 'manifest.csv'))) await assertOneClassEach(meta.course, meta.className, parseManifest(await fs.readFile(path.join(src, 'manifest.csv'), 'utf8')).entries);
     const book = restoreClassRows(await loadBook(meta.course), meta.rows);
     const folders = (await listDirs(src)).map(a => ({ from: path.join(src, a), to: path.join(assignmentDir(meta.course, a), meta.className), assignment: a }));
     for (const f of folders) await assertDir(assignmentDir(meta.course, f.assignment), `Cannot restore class: assignment '${f.assignment}'`); // recreating it would add a folder with no gradebook columns
