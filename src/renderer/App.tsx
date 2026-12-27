@@ -91,6 +91,7 @@ export default function App() {
   const loadCourse = async (c: string) => {
     setClasses(c ? await invoke('class:list', c) : []); setAssignments(c ? await invoke('assignment:list', c) : []);
     setShared(c ? await invoke('course:shared-ids', c) : []);
+    if (c) await invoke('gradebook:refresh', c);
   };
   const loadCounts = async (c: string, a: string) => {
     const [r, l] = await Promise.all([invoke('assignment:read', c, a), invoke('assignment:linked', c, a)]);

@@ -94,7 +94,15 @@ async function loadBook(course: string): Promise<CourseBook> {
     throw new Error(`Gradebook for course '${course}' at ${gbFile(course)} does not match the assignments on disk (${Object.keys(defs).join(', ') || 'none'}): ${e?.message ?? e}. Expected header: ${expectedHeader(defs).join(',')}. Actual first line: ${actual}. No changes were made.`);
   }
 }
-const saveBook = (course: string, book: CourseBook) => atomicWrite(gbFile(course), serializeCourseGradebook(book, book.defs));
+async function bookText(course: string, book: CourseBook): Promise<string> {
+  const handedIn = new Set<string>(); const ids = new Map<string, ManifestEntry[]>();
+  for (const r of book.rows) ids.set(r.class, [...(ids.get(r.class) ?? []), { student_id: r.student_id, name: r.name }]);
+  await Promise.all(book.order.flatMap(a => [...ids].map(async ([cls, entries]) => {
+    for (const m of matchPdfs(entries, await listDir(path.join(assignmentDir(course, a), cls))).matched) handedIn.add(JSON.stringify([cls, m.entry.student_id, a]));
+  })));
+  return serializeCourseGradebook(book, book.defs, (cls, id, a) => handedIn.has(JSON.stringify([cls, id, a])));
+}
+const saveBook = async (course: string, book: CourseBook) => atomicWrite(gbFile(course), await bookText(course, book));
 const gradedCount = (book: CourseBook, assignment: string, className?: string) => book.rows.filter(r => (className === undefined || r.class === className) && hasPoints(r.segments[assignment])).length;
 
 async function saveKey(course: string, assignment: string, doc: unknown, opts: { resetGrades?: boolean } = {}) {
@@ -109,7 +117,7 @@ async function saveKey(course: string, assignment: string, doc: unknown, opts: {
     for (const r of book.rows) if (hasPoints(r.segments[assignment])) r.segments[assignment].stale = true;
   }
   recomputeAssignment(book, assignment, questions, key);
-  const csv = serializeCourseGradebook(book, book.defs); // can throw, so do it before writing anything
+  const csv = await bookText(course, book); // can throw, so do it before writing anything
   const doc2: AnswerKey = { questions, maxPoints: key.maxPoints };
   await atomicWrite(path.join(assignmentDir(course, assignment), 'key.json'), JSON.stringify(doc2, null, 2));
   await atomicWrite(gbFile(course), csv);
@@ -331,6 +339,11 @@ handle('manifest:replace', async (course: string, className: string, csvText: st
 handle('fs:read-text', (file: string) => fs.readFile(file, 'utf8'));
 
 // Grades
+// Brings the file up to date with PDFs added or removed outside the app, and with columns added by newer versions.
+handle('gradebook:refresh', async (course: string) => {
+  const book = await loadBook(course), text = await bookText(course, book);
+  if (text !== await ifMissing(fs.readFile(gbFile(course), 'utf8'), '')) await atomicWrite(gbFile(course), text);
+});
 handle('grade:list', async (course: string, assignment: string, className: string) => {
   const out: Record<string, Segment> = {};
   for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];
@@ -363,7 +376,7 @@ handle('submissions:plan', async (course: string, assignment: string, classNames
   return { matches: out, skipped };
 });
 handle('submissions:import', async (course: string, assignment: string, subs: Submission[]) => {
-  const book = await loadBook(course); let flagged = false;
+  const book = await loadBook(course);
   const trash = trashPath(root(), `${assignment}-replaced`, new Date().toISOString());
   try {
     for (const s of subs) {
@@ -374,11 +387,11 @@ handle('submissions:import', async (course: string, assignment: string, subs: Su
         // Marks belong to the old pages, so they go with them.
         for (const f of [marksFile(course, assignment, s.className, s.student_id), markedFile(course, assignment, s.className, s.student_id)]) if (existsSync(f)) await fs.rename(f, path.join(trash, s.className, `${path.basename(f, path.extname(f))}${f.endsWith('.json') ? '-marks' : ''}${path.extname(f)}`));
         const seg = book.rows.find(r => r.class === s.className && r.student_id === s.student_id)?.segments[assignment];
-        if (seg && hasPoints(seg)) { seg.stale = true; flagged = true; } // graded from the old PDF
+        if (seg && hasPoints(seg)) seg.stale = true; // graded from the old PDF
       }
       await atomicCopy(s.path, path.join(dir, `${s.student_id}.pdf`));
     }
-  } finally { if (flagged) await saveBook(course, book); } // keep the flags even if a later copy fails
+  } finally { await saveBook(course, book); } // even if a later copy fails: keeps the flags, and those handed in are no longer Missing
 });
 
 // Saved page alignments, in <class>/alignment/<student>.json. Only valid for the exact PDFs they were made from.

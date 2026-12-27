@@ -11,6 +11,7 @@ import type { Question, KeyDoc } from '../src/core/types';
 const qs: Question[] = [{ id: 'q1', page: 1, region: { x: 0, y: 0, width: .5, height: .5 } }, { id: 'q2', page: 1, region: { x: .5, y: 0, width: .5, height: .5 } }];
 const key: KeyDoc = { maxPoints: { q1: 10, q2: 10 } };
 
+const all = () => true; // everyone handed something in
 describe('csv/manifest', () => {
   it('finds students in more than one class, ignoring case', () => {
     const cls = (name: string, ...ids: string[]) => ({ name, entries: ids.map(student_id => ({ student_id, name: 'x' })) });
@@ -52,12 +53,12 @@ describe('courseGradebook', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key);
     linkClass(b, 'hw1', 'A', [{ student_id: '001', name: 'Ann' }]);
     upsertGrade(b, 'A', '001', 'hw1', { q1: '5', q2: '10' }, qs, key);
-    const csv = serializeCourseGradebook(b, b.defs);
+    const csv = serializeCourseGradebook(b, b.defs, all);
     expect(parseCourseGradebook(csv, defs).rows[0].segments.hw1.points.q1).toBe('5');
     expect(() => upsertGrade(b, 'A', '999', 'hw1', {}, qs, key)).toThrow(/No gradebook row/);
     const b2 = emptyBook(); addAssignment(b2, 'hw1', qs, key); addAssignment(b2, 'hw2', qs, key);
     linkClass(b2, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
-    expect(serializeCourseGradebook(b2, b2.defs)).toContain('N/A');
+    expect(serializeCourseGradebook(b2, b2.defs, all)).toContain('N/A');
   });
   it('manifest replace: new N/A, dropped orphaned, rename', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'Old' }, { student_id: '2', name: 'Drop' }]);
@@ -68,7 +69,7 @@ describe('courseGradebook', () => {
   });
   it('partly graded has no total; percent may exceed 100; max 0 has no percent', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
-    const row = () => { const [h, r] = parseCsv(serializeCourseGradebook(b, b.defs)); return ['hw1_total', 'hw1_percent'].map(c => r[h.indexOf(c)]); };
+    const row = () => { const [h, r] = parseCsv(serializeCourseGradebook(b, b.defs, all)); return ['hw1_total', 'hw1_percent'].map(c => r[h.indexOf(c)]); };
     upsertGrade(b, 'A', '1', 'hw1', { q1: '12' }, qs, key); expect(row()).toEqual(['', '']);
     upsertGrade(b, 'A', '1', 'hw1', { q2: '10' }, qs, key); expect(row()).toEqual(['22', '110']);
     recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 0, q2: 0 } }); expect(row()).toEqual(['22', '']);
@@ -80,7 +81,7 @@ describe('courseGradebook', () => {
     resetAssignmentGrades(b, 'hw1'); expect(b.rows[0].segments.hw1.points).toEqual({});
     upsertGrade(b, 'A', '1', 'hw1', { q1: '5', q2: '5' }, qs, key);
     recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 5, q2: 5 } });
-    expect(serializeCourseGradebook(b, b.defs)).toContain('"100"');
+    expect(serializeCourseGradebook(b, b.defs, all)).toContain('"100"');
   });
   it('segment and row extract + restore, collision', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
@@ -96,9 +97,9 @@ describe('courseGradebook', () => {
   });
   it('expectedHeader matches serialized header; extra on-disk assignment is a loud mismatch', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key);
-    expect(expectedHeader(defs)).toEqual(serializeCourseGradebook(b, b.defs).split(/\r?\n/, 1)[0].split(',').map(h => h.replaceAll('"', '')));
+    expect(expectedHeader(defs)).toEqual(serializeCourseGradebook(b, b.defs, all).split(/\r?\n/, 1)[0].split(',').map(h => h.replaceAll('"', '')));
     // gradebook written before hw2 existed, but hw2 folder is on disk
-    expect(() => parseCourseGradebook(serializeCourseGradebook(b, b.defs), { hw1: { questions: qs, key }, hw2: { questions: qs, key } })).toThrow(/Malformed.*Expected.*got/);
+    expect(() => parseCourseGradebook(serializeCourseGradebook(b, b.defs, all), { hw1: { questions: qs, key }, hw2: { questions: qs, key } })).toThrow(/Malformed.*Expected.*got/);
     expect(() => linkClass(emptyBook(), 'hw1', 'A', [])).toThrow(/Unknown assignment: hw1/);
   });
   it('counts graded questions, not just students with some points', () => {
@@ -110,12 +111,20 @@ describe('courseGradebook', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); addAssignment(b, 'hw2', qs, key);
     for (const a of ['hw1', 'hw2']) linkClass(b, a, 'A', [{ student_id: '1', name: 'Ann' }]);
     upsertGrade(b, 'A', '1', 'hw1', { q1: '1', q2: '2' }, qs, key); upsertGrade(b, 'A', '1', 'hw2', { q1: '3', q2: '4' }, qs, key);
-    const [header, row] = parseCsv(serializeCourseGradebook(b, b.defs)); const cell = (n: string) => row[header.indexOf(n)];
+    const [header, row] = parseCsv(serializeCourseGradebook(b, b.defs, all)); const cell = (n: string) => row[header.indexOf(n)];
     expect(['q_hw1_q1', 'q_hw1_q2', 'hw1_total', 'hw1_percent', 'q_hw2_q1', 'q_hw2_q2', 'hw2_total', 'hw2_percent'].map(cell)).toEqual(['1', '2', '3', '15', '3', '4', '7', '35']);
+  });
+  it('writes Missing until something is handed in or graded, and reads it back as blank', () => {
+    const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2', '3'].map(student_id => ({ student_id, name: 'x' })));
+    upsertGrade(b, 'A', '3', 'hw1', { q1: '5' }, qs, key); // graded, then the PDF was removed
+    const text = serializeCourseGradebook(b, b.defs, (_, id) => id === '2'); const [, one, two, three] = parseCsv(text);
+    expect(one.slice(3)).toEqual(['Missing', 'Missing', 'Missing', '20', 'Missing', '']); expect(two.slice(3)).toEqual(['', '', '', '20', '', '']); expect(three.slice(3, 5)).toEqual(['5', '']);
+    const again = parseCourseGradebook(text, b.defs); expect(again.rows[0].segments.hw1).toEqual({ present: true, points: { q1: '', q2: '' }, stale: false });
+    upsertGrade(again, 'A', '1', 'hw1', { q1: '1', q2: '2' }, qs, key); expect(parseCsv(serializeCourseGradebook(again, again.defs, () => false))[1].slice(3, 6)).toEqual(['1', '2', '3']);
   });
   it('max follows the key and is blank until every question has points', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, { maxPoints: { q1: 10 } }); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'Ann' }]);
-    const cell = (n: string) => { const [h, r] = parseCsv(serializeCourseGradebook(b, b.defs)); return r[h.indexOf(n)]; };
+    const cell = (n: string) => { const [h, r] = parseCsv(serializeCourseGradebook(b, b.defs, all)); return r[h.indexOf(n)]; };
     expect(cell('hw1_max')).toBe(''); recomputeAssignment(b, 'hw1', qs, key); expect(cell('hw1_max')).toBe('20'); // shown before anything is graded
     upsertGrade(b, 'A', '1', 'hw1', { q1: '5', q2: '5' }, qs, key); expect(cell('hw1_percent')).toBe('50');
     recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 5, q2: 7.5 } }); expect([cell('hw1_max'), cell('hw1_percent')]).toEqual(['12.5', '80']);
@@ -123,7 +132,7 @@ describe('courseGradebook', () => {
   it('opens a gradebook from before the max column, and adds it on save', () => {
     const old = 'class,student_id,name,q_hw1_q1,q_hw1_q2,hw1_total,hw1_percent,hw1_stale\nA,1,Ann,5,6,11,55,\nA,2,Bo,N/A,N/A,N/A,N/A,N/A\n';
     const b = parseCourseGradebook(old, defs); expect(b.rows[0].segments.hw1.points).toEqual({ q1: '5', q2: '6' }); expect(b.rows[1].segments.hw1.present).toBe(false);
-    const again = serializeCourseGradebook(b, b.defs); expect(again).toContain('"hw1_max"'); expect(parseCourseGradebook(again, defs).rows).toEqual(b.rows);
+    const again = serializeCourseGradebook(b, b.defs, all); expect(again).toContain('"hw1_max"'); expect(parseCourseGradebook(again, defs).rows).toEqual(b.rows);
     expect(() => parseCourseGradebook(old.replace('hw1_total', 'hw1_other'), defs)).toThrow(/Malformed/);
   });
   it('rename keeps grades and matches the renamed folder', () => {
@@ -131,12 +140,12 @@ describe('courseGradebook', () => {
     upsertGrade(b, 'A', '1', 'hw1', { q1: '7.5' }, qs, key);
     expect(() => renameAssignment(b, 'hw1', 'hw2')).toThrow(/already exists/);
     renameAssignment(b, 'hw1', 'new');
-    const back = parseCourseGradebook(serializeCourseGradebook(b, b.defs), { new: { questions: qs, key }, hw2: { questions: qs, key } });
+    const back = parseCourseGradebook(serializeCourseGradebook(b, b.defs, all), { new: { questions: qs, key }, hw2: { questions: qs, key } });
     expect(back.rows[0].segments.new.points.q1).toBe('7.5'); expect(back.rows[0].segments.hw2.present).toBe(false);
   });
   it('rejects malformed header and duplicate keys', () => {
     expect(() => parseCourseGradebook('class,student_id\n', defs)).toThrow(/Malformed/);
-    expect(() => parseCourseGradebook(serializeCourseGradebook((() => { const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]); return b; })(), defs).replace(/"A","1","A"/, '"A","1","A"\r\n"A","1","A"'), defs)).toThrow(/Duplicate/);
+    expect(() => parseCourseGradebook(serializeCourseGradebook((() => { const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]); return b; })(), defs, all).replace(/"A","1","A"/, '"A","1","A"\r\n"A","1","A"'), defs)).toThrow(/Duplicate/);
   });
 });
 import { validateAnswerKey } from '../src/core/answerKey';

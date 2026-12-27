@@ -27,6 +27,7 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 
 - `student_id` is always a **string** — never parse as a number (leading zeros). Match by exact filename stem, case-insensitively; flag duplicates/unmatched, never guess. Submission matching lives in `src/core/submissions.ts`; Canvas-style file names need a translator in front of it.
 - A `student_id` is unique across a course: a student is in one class only. Imports (and restores) that would break this are refused; IDs already shared are listed in a banner until fixed (`sharedIds()` in `src/core/manifest.ts`), but the course still opens.
+- **Missing** in the gradebook means linked, no PDF, no points. It's a label worked out from the PDFs in `saveBook()` and on opening a course (`gradebook:refresh`), and reads back as blank; it never counts as 0.
 - **N/A** means the student wasn't in the class when the assignment was linked. A PDF on disk makes them gradable anyway (late students).
 - Regions are normalized `0–1` coordinates per page. Fixed input format only: student PDFs must match the key's layout, page size, and order. Page-count mismatch → all pages of both shown, no crops. Boxes can go on any key page, and may overlap (no warning: overlap helps avoid cutting off work).
 - Points: decimals (dot only), above max allowed, negatives rejected, empty = ungraded. Total/percent only when every question is graded. A new box has no `maxPoints` entry; until every question has one the key isn't finished, can't be graded or exported, and percent stays blank.

@@ -5,7 +5,8 @@ import type { KeyDoc, ManifestEntry, Question } from './types';
 
 // Single course gradebook: one row per (class, student_id), one segment per assignment.
 // Columns, grouped per assignment: q_<assignment>_<qid>..., <assignment>_total, <assignment>_max, <assignment>_percent, <assignment>_stale.
-// A segment is either present (blank/points) or N/A in every column.
+// A segment is either present (points, blank = not graded yet, or Missing = nothing handed in) or N/A in every column.
+// Missing is only a label for whoever reads the file: it's decided from the PDFs on every save and read back as blank.
 export interface Segment { present: boolean; points: Record<string, string>; stale: boolean }
 export interface CourseRow { class: string; student_id: string; name: string; orphaned: boolean; segments: Record<string, Segment> }
 export interface AssignmentDef { questions: Question[]; key: KeyDoc }
@@ -14,6 +15,7 @@ export interface CourseBook { order: string[]; defs: Defs; rows: CourseRow[] }
 export interface ExtractedSegment { assignment: string; position: number; rows: { class: string; student_id: string; present: boolean; points: Record<string, string>; stale: boolean }[] }
 export interface ExtractedRows { rows: { class: string; student_id: string; name: string; orphaned: boolean; segments: Record<string, Segment> }[] }
 
+const MISSING = 'Missing';
 function assert(cond: unknown, msg: string): asserts cond { if (!cond) throw new Error(msg); }
 export const hasPoints = (seg?: Segment): boolean => !!seg?.present && Object.values(seg.points).some(v => v !== '');
 // How many of the assignment's questions have points.
@@ -69,7 +71,7 @@ export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
       assert(na || vals.every(v => v !== 'N/A'), `Mixed N/A segment for ${cls}/${id} assignment ${a}`);
       if (na) { segments[a] = { present: false, points: {}, stale: false }; continue; }
       const points: Record<string, string> = {};
-      for (const q of book.defs[a].questions) { const v = r[idx(`q_${a}_${q.id}`)] ?? ''; assert(v === '' || parsePoints(v) !== null, `Invalid points for ${cls}/${id} ${a} q_${q.id}: ${v}`); points[q.id] = v; }
+      for (const q of book.defs[a].questions) { const cell = r[idx(`q_${a}_${q.id}`)] ?? '', v = cell === MISSING ? '' : cell; assert(v === '' || parsePoints(v) !== null, `Invalid points for ${cls}/${id} ${a} q_${q.id}: ${v}`); points[q.id] = v; }
       segments[a] = { present: true, points, stale: r[idx(`${a}_stale`)] === 'true' };
     }
     book.rows.push({ class: cls, student_id: id, name: r[idx('name')] ?? '', orphaned: false, segments });
@@ -77,7 +79,7 @@ export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
   return book;
 }
 
-export function serializeCourseGradebook(book: CourseBook, defs: Defs): string {
+export function serializeCourseGradebook(book: CourseBook, defs: Defs, handedIn: (className: string, student_id: string, assignment: string) => boolean): string {
   assertNoDup(book);
   const b: CourseBook = { order: book.order, defs, rows: book.rows };
   const rows: (string | number)[][] = [headerFor(b.order, defs)];
@@ -86,6 +88,7 @@ export function serializeCourseGradebook(book: CourseBook, defs: Defs): string {
     for (const a of b.order) {
       const seg = r.segments[a];
       if (!seg || !seg.present) { for (const q of b.defs[a].questions) out.push('N/A'); out.push('N/A', 'N/A', 'N/A', 'N/A'); }
+      else if (!hasPoints(seg) && !handedIn(r.class, r.student_id, a)) { for (const q of b.defs[a].questions) out.push(MISSING); out.push(MISSING, maxTotal(b.defs[a]), MISSING, ''); }
       else { for (const q of b.defs[a].questions) out.push(seg.points[q.id] ?? ''); const t = segmentTotals(seg, b.defs[a]); out.push(t.total, maxTotal(b.defs[a]), t.percent, seg.stale ? 'true' : ''); }
     }
     rows.push(out);
