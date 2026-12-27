@@ -13,7 +13,8 @@ import { COURSE_LEVEL, Gradebook, type OpenScore, type Place } from './Gradebook
 import type { GradebookView } from '../core/finalGrades';
 import { SectionTag } from './SectionTag';
 import { DefaultWorkspaceDialog } from './DefaultWorkspaceDialog';
-import { Viewer, type Tool, type View } from './Viewer';
+import type { Tool, View } from './Viewer';
+import { GradingPages } from './GradingPages';
 import type { Stroke } from '../core/marks';
 import { sortAssignments, type GradeFormat } from '../core/gradeFormat';
 import type { Curve } from '../core/curve';
@@ -90,7 +91,7 @@ export default function App() {
   const [creating, setCreating] = useState<'class' | 'assignment' | null>(null); const [moving, setMoving] = useState('');
   const [roster, setRoster] = useState<{ students: ManifestEntry[]; elsewhere: Map<string, string> } | null>(null);
   const [sortBy, setSortBy] = useState<'name' | 'section'>(() => localStorage.getItem('assignmentSort') === 'section' ? 'section' : 'name');
-  const [tool, setTool] = useState<Tool>('pen'); const [markedCount, setMarkedCount] = useState(0);
+  const [tool, setTool] = useState<Tool>('pen'); const [linkMoves, setLinkMoves] = useState(() => localStorage.getItem('linkMoves') === 'yes'); const [markedCount, setMarkedCount] = useState(0);
   const [aligning, setAligning] = useState(''); const [aligner] = useState(() => new Aligner(invoke, setAligning)); const [opening, setOpening] = useState('');
   // Each load takes a number; a slower, older load sees a newer number and drops its result.
   const assignmentLoad = useRef(0); const classLoad = useRef(0); const gradingLoad = useRef(0);
@@ -643,6 +644,7 @@ export default function App() {
           <div className="grade-title"><h3>{grading.recheck.includes(q.id) ? 'Rechecking' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
             {grading.recheck.length > 0 && <span className="badge warn">To recheck: {grading.recheck.join(', ')}</span>}
             <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title={`${MOD}Z, or ${MAC ? '⇧⌘' : 'Ctrl+Shift+'}Z to redo`} disabled={!grading.undo.length} onClick={undoStroke}>Undo</button>
+              <button type="button" className={linkMoves ? 'on' : ''} aria-pressed={linkMoves} title="Move and zoom the student's page and the key together" onClick={() => { setLinkMoves(!linkMoves); localStorage.setItem('linkMoves', linkMoves ? 'no' : 'yes'); }}>Link movement</button>
               <button type="button" className={fullPages ? 'on' : ''} aria-pressed={fullPages} title={grading.pageMismatch ? "Always on here: the page count differs from the key" : 'Show whole pages instead of just this question'} disabled={grading.pageMismatch} onClick={() => showQuestion(grading, grading.qIndex, !grading.showFull)}>Full pages</button></span></div>
           <form className="grade-bar" onSubmit={e => { e.preventDefault(); void confirmGrades(); }}>
             <label>{q.id} points (max {key.maxPoints[q.id] ?? 'not set'}) <input key={`${grading.className}/${grading.student.student_id}/${q.id}`} autoFocus onFocus={e => e.target.select()} inputMode="decimal" className={bad(notNumber)} value={grading.points[q.id] ?? ''} onChange={e => setPoints(q.id, e.target.value)} /></label><Why text={notNumber && 'Use a number like 7, 7.5 or .5'} />
@@ -652,10 +654,7 @@ export default function App() {
           </form>
           {grading.notice && <p className="notice">{grading.notice}</p>}
         </div>
-        <div className="grade-pages" onMouseDown={e => e.preventDefault()}>
-          <div><h4>Student</h4>{grading.studentViews.map((v, i) => <Viewer key={i} view={v} label="student answer" marking={{ tool, strokes: grading.strokes, onAdd: s => setStrokes(old => [...old, s]), onErase: gone => setStrokes(old => old.filter(s => !gone.includes(s))) }} />)}</div>
-          <div><h4>Key</h4>{grading.keyViews.map((v, i) => <Viewer key={i} view={v} label="key answer" />)}</div>
-        </div>
+        <GradingPages student={grading.studentViews} answer={grading.keyViews} linked={linkMoves} marking={{ tool, strokes: grading.strokes, onAdd: s => setStrokes(old => [...old, s]), onErase: gone => setStrokes(old => old.filter(s => !gone.includes(s))) }} />
       </section>}
       {assignment && !grading && keyOpen && hasKeyPdf && <section><h3>Key</h3>
         <div className="key-editor">
