@@ -5,7 +5,7 @@
   "main": "dist-electron/src/main/main.js",
   "scripts": {
     "dev": "vite",
-    "build": "node -e \"fs.rmSync('dist-electron',{recursive:true,force:true})\" && tsc -p tsconfig.json && vite build",
+    "build": "node -e \"fs.rmSync('dist-electron',{recursive:true,force:true})\" && tsc -p tsconfig.json && vite build && node scripts/licenses.js",
     "test": "vitest run",
     "start": "electron .",
     "dist": "npm run build && electron-builder --publish never",
@@ -52,6 +52,12 @@
       "dist-electron/src/core/**",
       "build/icon.png",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist-electron/THIRD-PARTY-LICENSES.txt",
+        "to": "THIRD-PARTY-LICENSES.txt"
+      }
     ],
     "mac": {
       "target": [

@@ -619,6 +619,11 @@ function createWindow() {
     app.quit();
   });
 }
+// Made by scripts/licenses.js. Outside the packed app files, so that another program can open it.
+async function openLicenses() {
+  const err = await shell.openPath(path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '../..'), 'THIRD-PARTY-LICENSES.txt'));
+  if (err) dialog.showErrorBox("Couldn't open the licenses", err);
+}
 function openSettings() { // Macs keep the menu when the window is closed
   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('menu:settings'); else { createWindow(); win().webContents.once('did-finish-load', () => win().webContents.send('menu:settings')); }
 }
@@ -628,7 +633,7 @@ function setMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(mac ? [{ role: 'appMenu' as const, submenu: [{ role: 'about' as const }, line, settings, line, { role: 'services' as const }, line, { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }, line, { role: 'quit' as const }] }] : []),
     mac ? { role: 'fileMenu' } : { role: 'fileMenu', submenu: [settings, line, { role: 'quit' }] }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
-    { role: 'help', submenu: [{ label: `Version ${app.getVersion()}`, enabled: false }] },
+    { role: 'help', submenu: [{ label: 'Open source licenses', click: () => void openLicenses() }, line, { label: `Version ${app.getVersion()}`, enabled: false }] },
   ]));
 }
 // Two copies would overwrite each other's grades, so a second one hands over to the first and stops.

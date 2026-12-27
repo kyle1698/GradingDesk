@@ -31,6 +31,7 @@ jobs:
           Start-Process (Get-Item release/*-setup.exe).FullName -ArgumentList '/S' -Wait
           $exe = Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter GradingDesk.exe | Select-Object -First 1
           if (!$exe) { throw 'GradingDesk.exe was not installed' }
+          if (!(Test-Path (Join-Path $exe.DirectoryName 'resources/THIRD-PARTY-LICENSES.txt'))) { throw 'The licenses are missing' }
           $env:GRADINGDESK_SCREENSHOT = "$pwd/installed-windows.png"
           $p = Start-Process $exe.FullName -PassThru
           if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'The installed app did not start' }
@@ -38,7 +39,7 @@ jobs:
       - name: Check signatures and start it (Mac)
         if: runner.os == 'macOS'
         run: |
-          for app in release/mac*/GradingDesk.app; do codesign --verify --deep --strict "$app"; done
+          for app in release/mac*/GradingDesk.app; do codesign --verify --deep --strict "$app"; test -s "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"; done
           GRADINGDESK_SCREENSHOT="$PWD/installed-mac.png" perl -e 'alarm 60; exec @ARGV' release/mac-arm64/GradingDesk.app/Contents/MacOS/GradingDesk
           test -s installed-mac.png
       - uses: actions/upload-artifact@v7
