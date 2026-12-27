@@ -352,11 +352,11 @@ handle('grade:list', async (course: string, assignment: string, className: strin
   for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];
   return out;
 });
-handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>, marks?: unknown) => {
+handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>, marks?: unknown, rechecked = false) => {
   const book = await loadBook(course); const def = book.defs[assignment];
   if (!def?.questions.length) throw new Error('Draw the question boxes before grading.');
   const allowOverride = !!(await submissionFile(course, assignment, className, student_id)); // a PDF makes an N/A (late) student gradable
-  upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride });
+  upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride, rechecked });
   if (marks !== undefined) await atomicWrite(marksFile(course, assignment, className, student_id), JSON.stringify({ strokes: validateMarks({ strokes: marks }) }));
   await saveBook(course, book);
 });

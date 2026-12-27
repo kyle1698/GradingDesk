@@ -114,7 +114,7 @@ export function linkClass(book: CourseBook, assignment: string, className: strin
   }
   assertNoDup(book); return book;
 }
-export function upsertGrade(book: CourseBook, className: string, student_id: string, assignment: string, points: Record<string, string>, questions: Question[], key: KeyDoc, opts: { allowOverride?: boolean } = {}): CourseBook {
+export function upsertGrade(book: CourseBook, className: string, student_id: string, assignment: string, points: Record<string, string>, questions: Question[], key: KeyDoc, opts: { allowOverride?: boolean; rechecked?: boolean } = {}): CourseBook {
   const row = findRow(book, className, student_id); assert(row, `No gradebook row for ${className}/${student_id}`);
   const def = book.defs[assignment]; assert(def, `Unknown assignment: ${assignment}`);
   assert(JSON.stringify(def.questions.map(q => q.id)) === JSON.stringify(questions.map(q => q.id)), `Question set mismatch for ${assignment}`);
@@ -124,7 +124,7 @@ export function upsertGrade(book: CourseBook, className: string, student_id: str
     seg = { present: true, points: {}, stale: false }; row.segments[assignment] = seg;
   }
   for (const [qid, v] of Object.entries(points)) { assert(questions.some(q => q.id === qid), `Unknown question ${qid} for ${assignment}`); assert(v === '' || parsePoints(v) !== null, `Invalid points for ${qid}: ${v}`); seg.points[qid] = v; }
-  seg.stale = false;
+  if (opts.rechecked) seg.stale = false; // only once every question was confirmed again
   return book;
 }
 export function applyManifestReplace(book: CourseBook, className: string, oldEntries: ManifestEntry[], newEntries: ManifestEntry[]): { book: CourseBook; added: ManifestEntry[]; removed: ManifestEntry[]; renamed: { student_id: string; oldName: string; newName: string }[] } {

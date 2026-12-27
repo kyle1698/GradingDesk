@@ -171,7 +171,8 @@ describe('answer key + stale', () => {
   it('grade:save clears stale via upsertGrade', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);
     upsertGrade(b, 'A', '1', 'hw1', { q1: '5' }, qs, key); b.rows[0].segments.hw1.stale = true;
-    upsertGrade(b, 'A', '1', 'hw1', { q2: '5' }, qs, key); expect(b.rows[0].segments.hw1.stale).toBe(false);
+    upsertGrade(b, 'A', '1', 'hw1', { q2: '5' }, qs, key); expect(b.rows[0].segments.hw1.stale).toBe(true); // one save isn't a recheck
+    upsertGrade(b, 'A', '1', 'hw1', { q2: '5' }, qs, key, { rechecked: true }); expect(b.rows[0].segments.hw1.stale).toBe(false);
   });
 });
 describe('submissions', () => {

@@ -20,7 +20,9 @@ import './styles.css';
 type Student = ManifestEntry & { file?: string; segment?: Segment };
 type Views = { studentViews: View[]; keyViews: View[]; notice: string };
 type Target = { className: string; id: string };
-type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: string[] | null; regrade: Target[] | null }; // queue: classes being graded in a row. regrade: visit every question, then these students
+type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: string[] | null; regrade: Target[] | null; confirmed: string[] | null };
+// queue: classes being graded in a row. regrade: visit every question, then these students.
+// confirmed: for a student who needs a recheck, the questions confirmed since opening them. Recheck clears once that's all of them.
 type KeySave = { course: string; assignment: string; doc: AnswerKey };
 type Workspace = { path: string; default: string; recents: string[] };
 
@@ -287,6 +289,7 @@ export default function App() {
   };
   const prepare = (list: Student[], cls: string) => aligner.prepare(list.filter(s => s.file).map(s => [course, assignment, cls, s.file!]));
   const openStudent = async (student: Student, cls: string, qIndex: number, queue: string[] | null, regrade: Target[] | null = null): Promise<boolean> => {
+    if (student.segment?.stale) qIndex = 0;
     if (!student.file) { note([`No PDF for ${student.student_id}`]); return false; }
     const id = ++gradingLoad.current; const path = [course, assignment, cls, student.file];
     pdfs.drop([keyPath, path]); setOpening(`Opening ${student.student_id}…`);
@@ -295,7 +298,7 @@ export default function App() {
       const fits = pageMismatch ? [] : await aligner.student(path);
       const strokes: Stroke[] = await invoke('marks:read', course, assignment, cls, student.student_id);
       const views = await viewsFor(path, fits, questions[qIndex], pageMismatch);
-      if (id === gradingLoad.current) { setTool('pen'); setGrading({ fits, strokes, undo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, queue, regrade, ...views }); }
+      if (id === gradingLoad.current) { setTool('pen'); setGrading({ fits, strokes, undo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, queue, regrade, confirmed: student.segment?.stale ? [] : null, ...views }); }
       return true;
     } catch (e) {
       if (id !== gradingLoad.current) return true; // another student was opened meanwhile
@@ -330,8 +333,8 @@ export default function App() {
       const { students, problems } = await classWork(course, assignment, cls); note(problems); prepare(students, cls);
       for (const s of students) {
         if (!s.file && !s.segment?.present) continue; // N/A
-        const qIndex = questions.findIndex(q => isEmpty(s.segment?.points[q.id])); if (qIndex < 0) continue;
-        if (s.file && await openStudent(s, cls, qIndex, queue)) {
+        const qIndex = questions.findIndex(q => isEmpty(s.segment?.points[q.id])); if (qIndex < 0 && !s.segment?.stale) continue;
+        if (s.file && await openStudent(s, cls, Math.max(0, qIndex), queue)) {
           await follow(cls);
           return;
         }
@@ -358,15 +361,18 @@ export default function App() {
     if (!grading) return; const { student, points } = grading;
     const bad = questions.find(q => !isEmpty(points[q.id]) && parsePoints(points[q.id]) === null);
     if (bad) throw new Error(`Points for ${bad.id} aren't a full number: ${points[bad.id]}`);
-    await invoke('grade:save', course, assignment, grading.className, student.student_id, points, grading.strokes);
-    setGrading(g => g && { ...g, dirty: false }); setGradeStatus(`Saved ${student.student_id}.`);
+    const confirmed = grading.confirmed && [...new Set([...grading.confirmed, questions[grading.qIndex].id])];
+    const order = questions.map((_, i) => (grading.qIndex + 1 + i) % questions.length); // later questions first, current one last
+    const unconfirmed = confirmed ? order.find(i => !confirmed.includes(questions[i].id)) : undefined;
+    await invoke('grade:save', course, assignment, grading.className, student.student_id, points, grading.strokes, !!confirmed && unconfirmed === undefined);
+    setGrading(g => g && { ...g, dirty: false, confirmed }); setGradeStatus(`Saved ${student.student_id}.`);
     (await loadCounts(course, assignment)).show(); await refreshMarked(grading.className);
     if (className) await loadClass(course, assignment, className);
+    if (unconfirmed !== undefined) { await showQuestion(grading, unconfirmed); return; }
     if (grading.regrade) {
-      if (grading.qIndex < questions.length - 1) await showQuestion(grading, grading.qIndex + 1); else await regradeNext(grading.regrade);
+      if (!confirmed && grading.qIndex < questions.length - 1) await showQuestion(grading, grading.qIndex + 1); else await regradeNext(grading.regrade);
       return;
     }
-    const order = questions.map((_, i) => (grading.qIndex + 1 + i) % questions.length); // later questions first, current one last
     const next = order.find(i => isEmpty(points[questions[i].id]));
     if (next !== undefined) { if (next !== grading.qIndex) await showQuestion(grading, next); }
     else if (grading.queue) await nextInQueue(grading.queue);
@@ -469,7 +475,8 @@ export default function App() {
       {held && <div className="banner"><p>Warning: this will clear {gradedCount} student's grades for {held.assignment}</p><button onClick={confirmHeld}>Confirm</button><button onClick={() => attempt(() => loadAssignment(course, assignment, true))}>Discard</button></div>}
       {grading && q && <section className="grading" ref={gradingRef}>
         <div className="grade-top">
-          <div className="grade-title"><h3>{grading.regrade ? 'Regrading' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
+          <div className="grade-title"><h3>{grading.confirmed ? 'Rechecking' : grading.regrade ? 'Regrading' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
+            {grading.confirmed && <span className="badge warn">{grading.confirmed.length} of {questions.length} confirmed</span>}
             <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" disabled={!grading.undo.length} onClick={undoStroke}>Undo</button></span></div>
           <form className="grade-bar" onSubmit={e => { e.preventDefault(); void confirmGrades(); }}>
             <label>{q.id} points (max {key.maxPoints[q.id] ?? 'not set'}) <input key={`${grading.className}/${grading.student.student_id}/${q.id}`} autoFocus onFocus={e => e.target.select()} inputMode="decimal" value={grading.points[q.id] ?? ''} onChange={e => setPoints(q.id, e.target.value)} /></label>
