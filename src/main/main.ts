@@ -353,10 +353,15 @@ handle('key:import', async (course: string, assignment: string, dir: string, opt
 
 // Classes
 handle('class:list', async (course: string) => (await listDir(path.join(courseDir(course), 'manifests'))).filter(f => /\.csv$/i.test(f)).map(f => f.replace(/\.csv$/i, '')).sort());
-handle('class:create', async (course: string, name: string) => {
+handle('class:create', async (course: string, name: string, csvText?: string) => { // csvText: its students, if there's a list already
   assertName(name); await assertDir(courseDir(course), 'Course');
   if ((await listDir(path.join(courseDir(course), 'manifests'))).some(f => f.replace(/\.csv$/i, '').toLowerCase() === name.toLowerCase())) throw new Error(`Class already exists: ${name}`);
-  await atomicWrite(manifestFile(course, name), manifestToCsv([]));
+  const entries = csvText === undefined ? [] : parseImport(csvText).entries;
+  if (entries.length) {
+    await assertOneClassEach(course, name, entries); const book = await loadBook(course);
+    await saveBook(course, applyManifestReplace(book, name, [], entries, linkedTo(course, book, name)).book); // before the list, like manifest:replace
+  }
+  await atomicWrite(manifestFile(course, name), manifestToCsv(entries));
 });
 handle('class:rename', async (course: string, oldName: string, newName: string) => {
   assertName(newName);

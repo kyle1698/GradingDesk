@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { PdfCache, loadPdf, onStraight, straightMaps } from './pdf';
 import { Aligner, type Fits } from './aligner';
 import { GradeFormatDialog } from './GradeFormatDialog';
-import { MoveDialog, NewDialog } from './NewDialog';
+import { MoveDialog, NewDialog, type StudentCsv } from './NewDialog';
 import { KeySetup } from './KeySetup';
 import { Why, bad } from './Why';
 import { StudentsDialog } from './StudentsDialog';
@@ -523,8 +523,17 @@ export default function App() {
     setFormatFor(null); return null;
   };
   const sectionTag = (a: string) => { const section = format?.assignments[a]?.section; return section && format!.sections.length > 1 && <SectionTag name={section} sections={format!.sections} />; };
-  const create = async (name: string, section: string) => {
-    try { await invoke(`${creating}:create`, course, name, ...(section ? [section] : [])); } catch (e) { return errorText(e); }
+  const pickCsv = async (): Promise<StudentCsv | null> => {
+    let file = '', text = '';
+    try {
+      const picked: string | null = await invoke('fs:pick-file', [{ name: 'CSV', extensions: ['csv'] }]); if (!picked) return null;
+      file = picked.split(/[\\/]/).pop()!; text = await invoke('fs:read-text', picked);
+      const p = await invoke('manifest:preview', course, '', text); // '': a class that doesn't exist yet
+      return { file, text, count: p.added.length, notes: p.issues.map((i: { message: string }) => i.message), problem: p.added.length ? null : 'This file has no students in it.' };
+    } catch (e) { return { file, text, count: 0, notes: [], problem: errorText(e) }; }
+  };
+  const create = async (name: string, section: string, csv?: string) => {
+    try { await invoke(`${creating}:create`, course, name, ...(creating === 'class' ? [csv] : section ? [section] : [])); } catch (e) { return errorText(e); }
     setCreating(null); void attempt(() => loadCourse(course)); return null;
   };
   const moveTo = async (section: string) => {
@@ -598,8 +607,8 @@ export default function App() {
       <div className="col-handle" onMouseDown={dragColumn(2)} />
       <Column title="Students" items={students.map(s => s.student_id)} selected={grading?.className === className ? grading.student.student_id : ''} width={layout.colWidths[3]} colRef={colRef(3)}
         label={id => `${id} ${byId.get(id)?.name ?? ''}`} badge={studentBadge} greyed={assignment ? new Set(students.filter(s => !s.file).map(s => s.student_id)) : undefined}
-        empty={className ? 'No students yet. Use Edit students or Import CSV.' : 'Select a class.'} onSelect={id => clickStudent(id)}
-        extra={<><button disabled={!className} onClick={editStudents}>Edit students</button><button disabled={!className} onClick={importCsv}>Import CSV</button></>} />
+        empty={className ? 'No students yet. Use Edit students or Import manifest.' : 'Select a class.'} onSelect={id => clickStudent(id)}
+        extra={<><button disabled={!className} onClick={editStudents}>Edit students</button><button disabled={!className} onClick={importCsv} title="A CSV file with the columns student_id,name">Import manifest</button></>} />
     </div>
     <div className="nav-divider" onMouseDown={dragHeight} />
     {assignment && <div className="assignment-bar">
@@ -670,7 +679,7 @@ export default function App() {
     </div>
     {askDefault && <DefaultWorkspaceDialog path={ws.default} chosen={ws.chosen} first={ws.first} onUse={openDefault} onPick={pickDefault} onClose={() => setAskDefault(false)} />}
     {formatFor && <GradeFormatDialog {...formatFor} taken={courses} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
-    {creating && <NewDialog kind={creating} taken={creating === 'class' ? classes : assignments} sections={creating === 'assignment' && inSections ? format.sections : []} onSave={create} onClose={() => setCreating(null)} />}
+    {creating && <NewDialog kind={creating} pickCsv={pickCsv} taken={creating === 'class' ? classes : assignments} sections={creating === 'assignment' && inSections ? format.sections : []} onSave={create} onClose={() => setCreating(null)} />}
     {moving && format && <MoveDialog assignment={moving} current={format.assignments[moving]?.section ?? ''} sections={format.sections} onSave={moveTo} onClose={() => setMoving('')} />}
     {roster && <StudentsDialog className={className} {...roster} onSave={saveStudents} onClose={() => setRoster(null)} />}
   </div>;
