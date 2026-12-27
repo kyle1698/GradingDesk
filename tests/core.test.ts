@@ -38,7 +38,7 @@ describe('names/regions', () => {
   it('missing key pages', () => { expect(missingKeyQuestions([{ id: 'q2', page: 2, region: { x: 0, y: 0, width: .5, height: .5 } }], 1)).toHaveLength(1); });
 });
 describe('gradebook', () => {
-  it('points: decimals and above-max ok, negatives/comma rejected', () => { expect(parsePoints('7.5')).toBe(7.5); expect(parsePoints('12')).toBe(12); expect(parsePoints('-1')).toBeNull(); expect(parsePoints('7,5')).toBeNull(); expect(parsePoints('')).toBeNull(); });
+  it('points: decimals and above-max ok, negatives/comma rejected', () => { expect(parsePoints('7.5')).toBe(7.5); expect(parsePoints('.5')).toBe(0.5); expect(parsePoints('0.5')).toBe(0.5); expect(parsePoints('7.')).toBe(7); expect(parsePoints('.')).toBeNull(); expect(parsePoints('1.2.3')).toBeNull(); expect(parsePoints('12')).toBe(12); expect(parsePoints('-1')).toBeNull(); expect(parsePoints('7,5')).toBeNull(); expect(parsePoints('')).toBeNull(); });
 });
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../src/core/workspace';
 describe('workspace', () => {
@@ -46,7 +46,7 @@ describe('workspace', () => {
   it('recents dedupe, cap 5, prune missing', () => { expect(updateRecents(['a','b'], 'A')).toEqual(['A','b']); expect(updateRecents(['1','2','3','4','5'], '6')).toHaveLength(5); expect(pruneRecents(['a','b'], p => p === 'a')).toEqual(['a']); });
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, flagGraded, confirmAllRechecks, type Defs } from '../src/core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, gradedQuestions, flagGraded, confirmAllRechecks, type Defs, syncClass } from '../src/core/courseGradebook';
 const defs: Defs = { hw1: { questions: qs, key } };
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
@@ -231,5 +231,27 @@ describe('window state', () => {
     expect(usableWindowState(onExternal, [laptop])).toBeNull();
     expect(usableWindowState({ bounds: { x: 0, y: 890, width: 800, height: 600 }, maximized: false }, [laptop])).toBeNull();
     for (const bad of [null, {}, { bounds: { x: 0, y: 25, width: 'wide', height: 5 } }, { bounds: { x: 0, y: 25, width: 0, height: 0 } }]) expect(usableWindowState(bad, [laptop])).toBeNull();
+  });
+});
+
+describe('class lists and the gradebook', () => {
+  const list = (...ids: string[]) => ids.map(student_id => ({ student_id, name: 'x' })), has = (b: ReturnType<typeof emptyBook>, id: string, a = 'h1') => b.rows.find(r => r.student_id === id)?.segments[a].present;
+  const book = () => { const b = addAssignment(emptyBook(), 'h1', qs, key); return addAssignment(b, 'h2', qs, key); };
+  it('a list imported after linking gets the linked work, not N/A', () => {
+    const { book: b } = applyManifestReplace(linkClass(book(), 'h1', 'A', []), 'A', [], list('1', '2'), ['h1']); expect([has(b, '1'), has(b, '2'), has(b, '1', 'h2')]).toEqual([true, true, false]);
+  });
+  it('students added one at a time get it too, until grading has started', () => {
+    let b = applyManifestReplace(book(), 'A', [], list('1'), ['h1']).book; b = applyManifestReplace(b, 'A', list('1'), list('1', '2'), ['h1']).book; expect(has(b, '2')).toBe(true);
+    upsertGrade(b, 'A', '1', 'h1', { q1: '.5' }, qs, key); expect(b.rows[0].segments.h1.points.q1).toBe('0.5');
+    b = applyManifestReplace(b, 'A', list('1', '2'), list('1', '2', '3'), ['h1']).book; expect(has(b, '3')).toBe(false); expect(has(b, '2')).toBe(true);
+  });
+  it('a listed student without a row gets one, and nobody loses points', () => {
+    const b = linkClass(book(), 'h1', 'A', list('1')); upsertGrade(b, 'A', '1', 'h1', { q1: '4' }, qs, key); syncClass(b, 'A', list('1', '2', '2'), ['h1']);
+    expect(b.rows.map(r => r.student_id)).toEqual(['1', '2']); expect(b.rows[0].segments.h1.points.q1).toBe('4'); expect(has(b, '2')).toBe(false);
+    const broken = syncClass(book(), 'A', list('1'), ['h1']); expect(has(broken, '1')).toBe(true); expect(() => upsertGrade(broken, 'A', '1', 'h1', { q1: '4' }, qs, key)).not.toThrow();
+  });
+  it('a whole class marked N/A by an older version is given its work; one late student is not', () => {
+    const { book: b } = applyManifestReplace(book(), 'A', [], list('1', '2')); expect(has(b, '1')).toBe(false); syncClass(b, 'A', list('1', '2'), ['h1']); expect(has(b, '1')).toBe(true);
+    const late = applyManifestReplace(linkClass(book(), 'h1', 'A', list('1')), 'A', list('1'), list('1', '2')).book; syncClass(late, 'A', list('1', '2'), ['h1']); expect(has(late, '2')).toBe(false);
   });
 });

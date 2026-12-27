@@ -7,7 +7,7 @@ import { constants, existsSync, readFileSync, renameSync, writeFileSync, promise
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, recheckAll, confirmAllRechecks, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, syncClass, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, recheckAll, confirmAllRechecks, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import { ALIGN_VERSION, type PageFit } from '../core/align';
 import { validateMarks, type Stroke } from '../core/marks';
@@ -114,13 +114,17 @@ async function loadBook(course: string): Promise<CourseBook> {
     if (!Object.keys(defs).length) return emptyBook();
     throw new Error(`Gradebook is missing for course '${course}': ${gbFile(course)}. No changes were made.`);
   }
-  try { return parseCourseGradebook(text, defs); }
+  let book: CourseBook;
+  try { book = parseCourseGradebook(text, defs); }
   catch (e: any) {
     // Never fall back to an empty book: the next save would erase every grade.
     const actual = text.split(/\r?\n/, 1)[0] ?? '';
     throw new Error(`Gradebook for course '${course}' at ${gbFile(course)} does not match the assignments on disk (${Object.keys(defs).join(', ') || 'none'}): ${e?.message ?? e}. Expected header: ${expectedHeader(defs).join(',')}. Actual first line: ${actual}. No changes were made.`);
   }
+  for (const c of await readClasses(course)) syncClass(book, c.name, c.entries, linkedTo(course, book, c.name));
+  return book;
 }
+const linkedTo = (course: string, book: CourseBook, className: string) => book.order.filter(a => existsSync(path.join(assignmentDir(course, a), className)));
 async function handedIn(course: string, book: CourseBook): Promise<(className: string, student_id: string, assignment: string) => boolean> {
   const found = new Set<string>(); const ids = new Map<string, ManifestEntry[]>();
   for (const r of book.rows) ids.set(r.class, [...(ids.get(r.class) ?? []), { student_id: r.student_id, name: r.name }]);
@@ -218,6 +222,7 @@ handle('workspace:current', async () => {
   return { path: root(), default: home ?? suggestedRoot(), chosen: !!home, first: !home && !workspace && !(await listDirs(hiddenRoot())).length, recents: pruneRecents(recents, existsSync).filter(r => r !== home) }; // the default has its own button
 });
 handle('workspace:recent', useWorkspace);
+ipcMain.handle('workspace:show', async () => { const err = await shell.openPath(root()); if (err) throw new Error(err); });
 handle('workspace:use-default', async () => useWorkspace(await setDefault((await loadSettings()).home ?? suggestedRoot())));
 
 // Courses
@@ -376,9 +381,9 @@ handle('manifest:preview', async (course: string, className: string, csvText: st
 });
 handle('manifest:replace', async (course: string, className: string, csvText: string) => {
   const { entries } = parseImport(csvText); await assertOneClassEach(course, className, entries);
-  const { book } = applyManifestReplace(await loadBook(course), className, (await readManifest(course, className)).entries, entries);
+  const old = await loadBook(course), { book } = applyManifestReplace(old, className, (await readManifest(course, className)).entries, entries, linkedTo(course, old, className));
+  await saveBook(course, book); // first: it's the one likely to be open in Excel, and then nothing has changed
   await atomicWrite(manifestFile(course, className), manifestToCsv(entries));
-  await saveBook(course, book);
 });
 handle('fs:read-text', (file: string) => fs.readFile(file, 'utf8'));
 
@@ -390,6 +395,10 @@ handle('gradebook:refresh', async (course: string) => {
 });
 handle('gradebook:read', async (course: string) => {
   const book = await loadBook(course); return buildGradebook(book, await readFormat(course), await readClasses(course), await handedIn(course, book));
+});
+handle('course:set-section', async (course: string, assignment: string, section: string) => {
+  const format = await readFormat(course); if (!format) throw new Error('Choose how final grades are worked out first.');
+  await assertDir(assignmentDir(course, assignment), 'Assignment'); await saveFormat(course, withAssignment(format, assignment, section, format.assignments[assignment]));
 });
 handle('course:set-curve', async (course: string, assignment: string | null, curve: Curve | null) => {
   const format = await readFormat(course); if (!format) throw new Error('Choose how final grades are worked out first.');

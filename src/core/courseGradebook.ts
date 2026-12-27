@@ -137,23 +137,42 @@ export function upsertGrade(book: CourseBook, className: string, student_id: str
     assert(opts.allowOverride, `Cannot grade N/A segment for ${className}/${student_id} assignment ${assignment} without allowOverride`);
     seg = { present: true, points: {}, recheck: [] }; row.segments[assignment] = seg;
   }
-  for (const [qid, v] of Object.entries(points)) { assert(questions.some(q => q.id === qid), `Unknown question ${qid} for ${assignment}`); assert(v === '' || parsePoints(v) !== null, `Invalid points for ${qid}: ${v}`); seg.points[qid] = v; }
+  for (const [qid, v] of Object.entries(points)) { assert(questions.some(q => q.id === qid), `Unknown question ${qid} for ${assignment}`); assert(v === '' || parsePoints(v) !== null, `Invalid points for ${qid}: ${v}`); seg.points[qid] = v === '' ? '' : String(parsePoints(v)); }
   if (opts.confirmed) seg.recheck = seg.recheck.filter(id => id !== opts.confirmed);
   return book;
 }
-export function applyManifestReplace(book: CourseBook, className: string, oldEntries: ManifestEntry[], newEntries: ManifestEntry[]): { book: CourseBook; added: ManifestEntry[]; removed: ManifestEntry[]; renamed: { student_id: string; oldName: string; newName: string }[] } {
+// Which linked assignments new students get. Someone who joins after grading started doesn't owe that work (N/A); before that, everyone does.
+// When nobody in the class has it, the class was linked before its list was imported, so the whole class gets it.
+function giveLinked(book: CourseBook, className: string, created: CourseRow[], linked: string[]) {
+  const rows = book.rows.filter(r => r.class === className && !r.orphaned);
+  for (const a of linked) {
+    const nobody = !rows.some(r => !created.includes(r) && r.segments[a]?.present), started = rows.some(r => hasPoints(r.segments[a]));
+    for (const r of nobody ? rows : started ? [] : created) if (!r.segments[a]?.present) r.segments[a] = { present: true, points: {}, recheck: [] };
+  }
+}
+// Makes the gradebook agree with a class list: everyone listed has a row, or their grades would have nowhere to go.
+// They can disagree when a save was interrupted, or when a list was changed outside the app.
+export function syncClass(book: CourseBook, className: string, entries: ManifestEntry[], linked: string[]): CourseBook {
+  const created = entries.filter((e, i) => !findRow(book, className, e.student_id) && entries.findIndex(x => x.student_id === e.student_id) === i).map((e): CourseRow => ({ class: className, student_id: e.student_id, name: e.name, orphaned: false, segments: Object.fromEntries(book.order.map(a => [a, { present: false, points: {}, recheck: [] }])) }));
+  book.rows.push(...created); const listed = new Set(entries.map(e => e.student_id));
+  for (const r of book.rows) if (r.class === className) r.orphaned = !listed.has(r.student_id);
+  giveLinked(book, className, created, linked); return book;
+}
+export function applyManifestReplace(book: CourseBook, className: string, oldEntries: ManifestEntry[], newEntries: ManifestEntry[], linked: string[] = []): { book: CourseBook; added: ManifestEntry[]; removed: ManifestEntry[]; renamed: { student_id: string; oldName: string; newName: string }[] } {
   const deduped: ManifestEntry[] = []; const seen = new Set<string>();
   for (const e of newEntries) if (!seen.has(e.student_id)) { seen.add(e.student_id); deduped.push(e); }
   const oldById = new Map(oldEntries.map(e => [e.student_id, e])); const newById = new Map(deduped.map(e => [e.student_id, e]));
   const added = deduped.filter(e => !oldById.has(e.student_id));
   const removed = oldEntries.filter(e => !newById.has(e.student_id));
+  const created: CourseRow[] = [];
   const renamed = deduped.filter(e => oldById.has(e.student_id) && oldById.get(e.student_id)!.name !== e.name).map(e => ({ student_id: e.student_id, oldName: oldById.get(e.student_id)!.name, newName: e.name }));
   for (const e of deduped) {
     let row = findRow(book, className, e.student_id);
-    if (!row) { row = { class: className, student_id: e.student_id, name: e.name, orphaned: false, segments: {} }; for (const a of book.order) row.segments[a] = { present: false, points: {}, recheck: [] }; book.rows.push(row); }
+    if (!row) { row = { class: className, student_id: e.student_id, name: e.name, orphaned: false, segments: {} }; for (const a of book.order) row.segments[a] = { present: false, points: {}, recheck: [] }; book.rows.push(row); created.push(row); }
     row.name = e.name; row.orphaned = false;
   }
   for (const r of book.rows.filter(r => r.class === className)) r.orphaned = !newById.has(r.student_id);
+  giveLinked(book, className, created, linked);
   assertNoDup(book);
   return { book, added, removed, renamed };
 }
