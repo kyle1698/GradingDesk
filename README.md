@@ -17,7 +17,7 @@ The first `npm start` downloads Electron, so it needs the internet once.
 1. **Course and class.** Create a course, create a class, select the class and use *Import CSV* under Students (columns `student_id,name`).
 2. **Assignment.** Create an assignment, select it, and link classes with the green `+`.
 3. **Key.** *Upload key PDF*, drag a box around each question, give each one points (Enter jumps to the next), then *Save key*. *Edit key* reopens it: *Redraw* changes a question's box and keeps its grades, *Add question* draws more.
-4. **Student work.** Name each PDF with the student ID (`001.pdf`), click *Upload student submissions*, and pick the files or their folder. Select a class first to upload to just that class.
+4. **Student work.** Name each PDF with the student ID (`001.pdf`), click *Upload student submissions*, and pick the files or their folder. Each file goes to that student's class, so there's no need to select one.
 5. **Grade.** Click *Grade all*, or select a class and click *Grade <class>*. Type points, press Enter. It moves to the next question, then the next student. *Regrade* goes back through everyone already graded, keeping their points until you change them. Pinch to zoom, or pick *Move* to drag the page.
 6. **Mark up.** Draw on the student's page with the pen, which is on by default. Once every question is graded, the app saves `<class>/marked/<student_id>_marked.pdf` with your marks and the scores; *Marked PDFs* opens the folder.
 

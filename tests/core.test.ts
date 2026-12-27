@@ -175,11 +175,16 @@ describe('answer key + stale', () => {
   });
 });
 describe('submissions', () => {
-  const classes = [{ name: 'A', entries: [{ student_id: '001', name: 'Ann' }, { student_id: 'ab7', name: 'Bo' }] }, { name: 'B', entries: [{ student_id: '001', name: 'Cy' }, { student_id: '9', name: 'Di' }] }];
+  const classes = [{ name: 'A', entries: [{ student_id: '001', name: 'Ann' }, { student_id: 'ab7', name: 'Bo' }] }, { name: 'B', entries: [{ student_id: '001', name: 'Cy' }, { student_id: '9', name: 'Di' }] }].map(c => ({ ...c, linked: true }));
   const pick = (...names: string[]) => names.map((name, i) => ({ name, path: `/${i}/${name}` }));
   it('matches by exact id across classes, ignoring case', () => {
     const { matches, skipped } = planSubmissions(pick('AB7.PDF', '9.pdf', '.DS_Store'), classes);
     expect(matches.map(m => `${m.className}/${m.student_id}`)).toEqual(['A/ab7', 'B/9']); expect(skipped).toEqual([]);
+  });
+  it('uses only linked classes, and names the class that is not linked', () => {
+    const some = (linked: string) => classes.map(c => ({ ...c, linked: c.name === linked }));
+    expect(planSubmissions(pick('9.pdf'), some('A'))).toEqual({ matches: [], skipped: ["9.pdf: this student is in B, which isn't linked to this assignment"] });
+    expect(planSubmissions(pick('001.pdf'), some('B')).matches.map(m => m.className)).toEqual(['B']); // in both, but only B has this assignment
   });
   it('skips anything unclear instead of guessing', () => {
     const { matches, skipped } = planSubmissions(pick('001.pdf', '1.pdf', 'ab7 (1).pdf', 'notes.docx', '9.pdf', '9.PDF'), classes);

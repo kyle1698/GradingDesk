@@ -245,13 +245,13 @@ export default function App() {
     await loadAssignment(course, assignment); await loadClass(course, assignment, className);
   });
 
-  // Student submissions, for the selected class or else every linked class
+  // Student submissions. The ID decides the class, whichever one is selected.
   const uploadSubmissions = () => change(async () => {
     const files: PickedFile[] = await invoke('submissions:pick'); if (!files.length) return;
     setUploading(true); setGradeStatus('Matching files…');
     let status = '';
     try {
-      const plan: { matches: (Submission & { replaces: boolean; graded: boolean })[]; skipped: string[] } = await invoke('submissions:plan', course, assignment, className ? [className] : linked.map(l => l.name), files);
+      const plan: { matches: (Submission & { replaces: boolean; graded: boolean })[]; skipped: string[] } = await invoke('submissions:plan', course, assignment, files);
       const good: typeof plan.matches = []; const problems = plan.skipped.map(s => `Skipped ${s}`);
       for (const [i, m] of plan.matches.entries()) {
         setGradeStatus(`Checking ${i + 1} of ${plan.matches.length}…`);
@@ -264,7 +264,8 @@ export default function App() {
       const replaced = good.filter(m => m.replaces); const regrade = replaced.filter(m => m.graded).length;
       if (replaced.length && !confirm(`${replaced.length} student(s) already have a PDF: ${replaced.map(m => m.student_id).join(', ')}. Replace them? The old PDFs move to the trash.${regrade ? ` ${regrade} already graded: their points stay, marked Recheck.` : ''}`)) { status = 'Upload cancelled.'; return; }
       if (good.length) { await invoke('submissions:import', course, assignment, good); aligner.clear(); }
-      status = `Added ${good.length} of ${files.length} file(s).${good.length ? '' : ' Name each file with the student ID, like 001.pdf.'}`;
+      const perClass = [...new Set(good.map(m => m.className))].sort().map(c => `${c} ${good.filter(m => m.className === c).length}`).join(', ');
+      status = `Added ${good.length} of ${files.length} file(s)${good.length ? `: ${perClass}` : ''}.${good.length ? '' : ' Name each file with the student ID, like 001.pdf.'}`;
       await refreshLinks();
     } finally { setUploading(false); setGradeStatus(status); }
   });
@@ -373,7 +374,7 @@ export default function App() {
   });
 
   const noPoints = questionsWithoutPoints(questions, key.maxPoints); const keyDone = questions.length > 0 && !noPoints.length;
-  const canUpload = !uploading && (className ? linkedNames.has(className) : linked.length > 0);
+  const canUpload = !uploading && linked.length > 0;
   const keyProblem = !hasKeyPdf ? 'Upload a key first.' : !questions.length ? 'Draw a box around each question on the key first.' : noPoints.length ? `Give every question points first (${noPoints.join(', ')}).` : held ? 'Confirm or discard your question changes first.' : !keyPages ? "The key isn't loaded yet." : questions.some(x => x.page > keyPages) ? "Some boxes are on pages this key doesn't have. Delete them or replace the key." : '';
   const classProblem = !linked.length ? 'Link a class with the green + first.' : className && !linkedNames.has(className) ? `${className} isn't linked to ${assignment}. Use the green + to link it.` : '';
   const whyNot = keyProblem || classProblem;

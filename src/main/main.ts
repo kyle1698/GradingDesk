@@ -367,8 +367,9 @@ async function submissionFile(course: string, assignment: string, className: str
   const file = matchPdfs([{ student_id, name: '' }], await listDir(dir)).matched[0]?.file;
   return file ? path.join(dir, file) : null;
 }
-handle('submissions:plan', async (course: string, assignment: string, classNames: string[], files: PickedFile[]) => {
-  const classes = []; for (const name of classNames) classes.push({ name, entries: (await readManifest(course, name)).entries });
+handle('submissions:plan', async (course: string, assignment: string, files: PickedFile[]) => {
+  const linked = new Set(await listDirs(assignmentDir(course, assignment)));
+  const classes = (await readClasses(course)).map(c => ({ ...c, linked: linked.has(c.name) }));
   const { matches, skipped } = planSubmissions(files, classes);
   const book = await loadBook(course); const out = [];
   for (const m of matches) {
