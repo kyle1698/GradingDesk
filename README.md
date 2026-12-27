@@ -10,12 +10,7 @@ npm run build
 npm start
 ```
 
-If `npm start` says *"Electron failed to install correctly"*:
-
-```sh
-npm install-scripts approve electron esbuild
-node node_modules/electron/install.js
-```
+The first `npm start` downloads Electron, so it needs the internet once.
 
 ## Use
 

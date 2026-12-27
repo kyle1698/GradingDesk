@@ -54,7 +54,7 @@ The core stays generic: `<student_id>.pdf` files in, one `gradebook.csv` out. Su
 ```sh
 npm test        # core tests
 npm run build   # tsc + vite
-npm start       # launch (needs Electron binary; approve install scripts if missing)
+npm start       # launch (downloads Electron the first time)
 ```
 
 Unit tests cover `src/core` only, so run the app for anything else. Test with 2+ graded assignments: single-assignment tests hid a column-order bug. Screenshot: `node scripts/seed-demo.mjs /tmp/gd` then `GRADINGDESK_SCREENSHOT=/tmp/gd.png npx electron . --user-data-dir=/tmp/gd`.
