@@ -20,7 +20,6 @@ export function classRenameTargets(assignments: string[], oldName: string, newNa
   const out = [{ from: `manifests/${oldName}.csv`, to: `manifests/${newName}.csv` }];
   for (const a of assignments) {
     out.push({ from: `assignments/${a}/${oldName}`, to: `assignments/${a}/${newName}` });
-    out.push({ from: `assignments/${a}/gradebook/${oldName}.csv`, to: `assignments/${a}/gradebook/${newName}.csv` });
   }
   return out;
 }

@@ -1,4 +1,4 @@
-# gradingApp
+# GradeDesk
 
 Offline Electron + React/TypeScript app: course → assignment → class. Define a template (PDF, one box per question) and a key PDF, then grade handwritten student PDFs manually — student crop vs. key crop side by side, points entered by hand. No auto grading, no network, no telemetry.
 
@@ -24,7 +24,7 @@ node node_modules/electron/install.js
 3. **Template and key.** Click *Upload template PDF*, then drag a box on the page for each question (each becomes `q1`, `q2`, … with a default max of 10 — edit it if needed). Click *Upload key PDF* (a completed worksheet with the same layout), then *Save template.json / key.json*.
 4. **Add student PDFs.** Copy them into the app's data folder, named by student ID:
    ```
-   ~/Library/Application Support/gradingApp/courses/<course>/assignments/<assignment>/<class>/
+   ~/Library/Application Support/GradeDesk/courses/<course>/assignments/<assignment>/<class>/
      00123.pdf
    ```
 5. **Grade.** Click a student. You'll see the student crop beside the key crop for each question (use *Show original* to see the full page, and *Previous*/*Next* to move between questions). Type points in the box — decimals and above-max values are allowed, negatives are rejected — then *Confirm & save*. Nothing is saved until you confirm.

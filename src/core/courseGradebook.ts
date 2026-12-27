@@ -1,0 +1,172 @@
+import { parseCsv, toCsv } from './csv';
+import { parsePoints } from './gradebook';
+import type { KeyDoc, ManifestEntry, Question } from './types';
+
+// Single course gradebook: one row per (class, student_id), one segment per assignment.
+// Segment columns: q_<assignment>_<qid>..., <assignment>_total, <assignment>_percent, <assignment>_stale.
+// A segment is either present (blank/points) or N/A in every column.
+export interface Segment { present: boolean; points: Record<string, string>; stale: boolean }
+export interface CourseRow { class: string; student_id: string; name: string; orphaned: boolean; segments: Record<string, Segment> }
+export interface AssignmentDef { questions: Question[]; key: KeyDoc }
+export type Defs = Record<string, AssignmentDef>;
+export interface CourseBook { order: string[]; defs: Defs; rows: CourseRow[] }
+export interface ExtractedSegment { assignment: string; position: number; rows: { class: string; student_id: string; present: boolean; points: Record<string, string>; stale: boolean }[] }
+export interface ExtractedRows { rows: { class: string; student_id: string; name: string; orphaned: boolean; segments: Record<string, Segment> }[] }
+
+function assert(cond: unknown, msg: string): asserts cond { if (!cond) throw new Error(msg); }
+function findRow(book: CourseBook, className: string, student_id: string): CourseRow | undefined {
+  return book.rows.find(r => r.class === className && r.student_id === student_id);
+}
+function assertNoDup(book: CourseBook) {
+  const seen = new Set<string>();
+  for (const r of book.rows) { const k = `${r.class}\0${r.student_id}`; assert(!seen.has(k), `Duplicate gradebook row: ${r.class}/${r.student_id}`); seen.add(k); }
+}
+function segmentTotals(seg: Segment, def: AssignmentDef): { total: string; percent: string } {
+  const vals = def.questions.map(q => parsePoints(seg.points[q.id] ?? ''));
+  if (!def.questions.length || vals.some(v => v === null)) return { total: '', percent: '' };
+  const total = String(Math.round((vals as number[]).reduce((a, b) => a + b, 0) * 100) / 100);
+  const max = def.questions.reduce((s, q) => s + (def.key.maxPoints[q.id] ?? 0), 0);
+  return { total, percent: max > 0 ? String(Math.round(Number(total) / max * 100 * 100) / 100) : '' };
+}
+function headerFor(book: CourseBook): string[] {
+  const h = ['class', 'student_id', 'name'];
+  for (const a of book.order) for (const q of book.defs[a].questions) h.push(`q_${a}_${q.id}`);
+  for (const a of book.order) h.push(`${a}_total`, `${a}_percent`, `${a}_stale`);
+  return h;
+}
+export function emptyBook(): CourseBook { return { order: [], defs: {}, rows: [] }; }
+export function expectedHeader(defs: Defs): string[] {
+  const h = ['class', 'student_id', 'name'];
+  for (const a of Object.keys(defs)) for (const q of defs[a].questions) h.push(`q_${a}_${q.id}`);
+  for (const a of Object.keys(defs)) h.push(`${a}_total`, `${a}_percent`, `${a}_stale`);
+  return h;
+}
+
+export function parseCourseGradebook(text: string, defs: Defs): CourseBook {
+  const parsed = parseCsv(text);
+  assert(parsed.length > 0, 'Course gradebook is empty.');
+  const header = parsed[0].map(h => h.trim());
+  assert(header[0] === 'class' && header[1] === 'student_id' && header[2] === 'name', `Malformed course gradebook header: expected class,student_id,name first, got ${header.slice(0, 3).join(',')}`);
+  const expected = expectedHeader(defs);
+  // Header must be exactly the defs-derived columns (order-insensitive check via set, then require all present)
+  assert(header.length === expected.length && expected.every(c => header.includes(c)), `Malformed course gradebook header: unknown or missing columns. Expected ${expected.join(',')}, got ${header.join(',')}`);
+  const idx = (n: string) => header.indexOf(n);
+  const book: CourseBook = { order: Object.keys(defs), defs, rows: [] };
+  for (const r of parsed.slice(1)) {
+    const cls = (r[idx('class')] ?? '').trim(), id = (r[idx('student_id')] ?? '').trim();
+    assert(cls && id, 'Course gradebook row with blank class or student_id.');
+    assert(!findRow(book, cls, id), `Duplicate gradebook row: ${cls}/${id}`);
+    const segments: Record<string, Segment> = {};
+    for (const a of book.order) {
+      const cols = [...book.defs[a].questions.map(q => `q_${a}_${q.id}`), `${a}_total`, `${a}_percent`, `${a}_stale`];
+      const vals = cols.map(c => r[idx(c)] ?? '');
+      const na = vals.every(v => v === 'N/A');
+      assert(na || vals.every(v => v !== 'N/A'), `Mixed N/A segment for ${cls}/${id} assignment ${a}`);
+      if (na) { segments[a] = { present: false, points: {}, stale: false }; continue; }
+      const points: Record<string, string> = {};
+      for (const q of book.defs[a].questions) { const v = r[idx(`q_${a}_${q.id}`)] ?? ''; assert(v === '' || parsePoints(v) !== null, `Invalid points for ${cls}/${id} ${a} q_${q.id}: ${v}`); points[q.id] = v; }
+      segments[a] = { present: true, points, stale: r[idx(`${a}_stale`)] === 'true' };
+    }
+    book.rows.push({ class: cls, student_id: id, name: r[idx('name')] ?? '', orphaned: false, segments });
+  }
+  return book;
+}
+
+export function serializeCourseGradebook(book: CourseBook, defs: Defs): string {
+  assertNoDup(book);
+  const b: CourseBook = { order: book.order, defs, rows: book.rows };
+  const rows: (string | number)[][] = [headerFor(b)];
+  for (const r of b.rows) {
+    const out: (string | number)[] = [r.class, r.student_id, r.name];
+    for (const a of b.order) {
+      const seg = r.segments[a];
+      if (!seg || !seg.present) { for (const q of b.defs[a].questions) out.push('N/A'); out.push('N/A', 'N/A', 'N/A'); }
+      else { for (const q of b.defs[a].questions) out.push(seg.points[q.id] ?? ''); const t = segmentTotals(seg, b.defs[a]); out.push(t.total, t.percent, seg.stale ? 'true' : ''); }
+    }
+    rows.push(out);
+  }
+  return toCsv(rows);
+}
+
+export function addAssignment(book: CourseBook, assignment: string, questions: Question[], key: KeyDoc): CourseBook {
+  assert(!book.order.includes(assignment), `Assignment already exists in gradebook: ${assignment}`);
+  book.order.push(assignment); book.defs[assignment] = { questions, key };
+  for (const r of book.rows) r.segments[assignment] = { present: false, points: {}, stale: false };
+  return book;
+}
+export function linkClass(book: CourseBook, assignment: string, className: string, entries: ManifestEntry[]): CourseBook {
+  assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
+  for (const e of entries) {
+    let row = findRow(book, className, e.student_id);
+    if (!row) { row = { class: className, student_id: e.student_id, name: e.name, orphaned: false, segments: {} }; for (const a of book.order) row.segments[a] = { present: false, points: {}, stale: false }; book.rows.push(row); }
+    else row.name = e.name;
+    if (!row.segments[assignment]) row.segments[assignment] = { present: true, points: {}, stale: false };
+    else if (!row.segments[assignment].present) row.segments[assignment] = { present: true, points: {}, stale: false };
+    else assert(Object.values(row.segments[assignment].points).every(v => v === ''), `Class ${className} already linked to ${assignment}`);
+  }
+  assertNoDup(book); return book;
+}
+export function upsertGrade(book: CourseBook, className: string, student_id: string, assignment: string, points: Record<string, string>, questions: Question[], key: KeyDoc, opts: { allowOverride?: boolean } = {}): CourseBook {
+  const row = findRow(book, className, student_id); assert(row, `No gradebook row for ${className}/${student_id}`);
+  const def = book.defs[assignment]; assert(def, `Unknown assignment: ${assignment}`);
+  assert(JSON.stringify(def.questions.map(q => q.id)) === JSON.stringify(questions.map(q => q.id)), `Question set mismatch for ${assignment}`);
+  let seg = row.segments[assignment];
+  if (!seg || !seg.present) {
+    assert(opts.allowOverride, `Cannot grade N/A segment for ${className}/${student_id} assignment ${assignment} without allowOverride`);
+    seg = { present: true, points: {}, stale: false }; row.segments[assignment] = seg;
+  }
+  for (const [qid, v] of Object.entries(points)) { assert(questions.some(q => q.id === qid), `Unknown question ${qid} for ${assignment}`); assert(v === '' || parsePoints(v) !== null, `Invalid points for ${qid}: ${v}`); seg.points[qid] = v; }
+  seg.stale = false;
+  return book;
+}
+export function applyManifestReplace(book: CourseBook, className: string, oldEntries: ManifestEntry[], newEntries: ManifestEntry[]): { book: CourseBook; added: ManifestEntry[]; removed: ManifestEntry[]; renamed: { student_id: string; oldName: string; newName: string }[] } {
+  const deduped: ManifestEntry[] = []; const seen = new Set<string>();
+  for (const e of newEntries) if (!seen.has(e.student_id)) { seen.add(e.student_id); deduped.push(e); }
+  const oldById = new Map(oldEntries.map(e => [e.student_id, e])); const newById = new Map(deduped.map(e => [e.student_id, e]));
+  const added = deduped.filter(e => !oldById.has(e.student_id));
+  const removed = oldEntries.filter(e => !newById.has(e.student_id));
+  const renamed = deduped.filter(e => oldById.has(e.student_id) && oldById.get(e.student_id)!.name !== e.name).map(e => ({ student_id: e.student_id, oldName: oldById.get(e.student_id)!.name, newName: e.name }));
+  for (const e of deduped) {
+    let row = findRow(book, className, e.student_id);
+    if (!row) { row = { class: className, student_id: e.student_id, name: e.name, orphaned: false, segments: {} }; for (const a of book.order) row.segments[a] = { present: false, points: {}, stale: false }; book.rows.push(row); }
+    row.name = e.name; row.orphaned = false;
+  }
+  for (const r of book.rows.filter(r => r.class === className)) r.orphaned = !newById.has(r.student_id);
+  assertNoDup(book);
+  return { book, added, removed, renamed };
+}
+export function resetAssignmentGrades(book: CourseBook, assignment: string): CourseBook {
+  assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
+  for (const r of book.rows) { const s = r.segments[assignment]; if (s) { s.points = {}; s.stale = false; } }
+  return book;
+}
+export function recomputeAssignment(book: CourseBook, assignment: string, questions: Question[], key: KeyDoc): CourseBook {
+  assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
+  book.defs[assignment] = { questions, key }; return book;
+}
+export function removeAssignment(book: CourseBook, assignment: string): { book: CourseBook; segment: ExtractedSegment } {
+  const position = book.order.indexOf(assignment); assert(position >= 0, `Unknown assignment: ${assignment}`);
+  const segment: ExtractedSegment = { assignment, position, rows: book.rows.map(r => ({ class: r.class, student_id: r.student_id, present: !!r.segments[assignment]?.present, points: { ...(r.segments[assignment]?.points ?? {}) }, stale: !!r.segments[assignment]?.stale })) };
+  book.order.splice(position, 1); delete book.defs[assignment];
+  for (const r of book.rows) delete r.segments[assignment];
+  return { book, segment };
+}
+export function restoreAssignment(book: CourseBook, segment: ExtractedSegment): CourseBook {
+  assert(!book.order.includes(segment.assignment), `Restore collision: assignment already exists: ${segment.assignment}`);
+  // defs must be supplied by caller via book? Segment alone lacks questions/key; caller restores defs first via addAssignment-like insertion.
+  // This function inserts segment data if defs already present; otherwise throws.
+  assert(book.defs[segment.assignment], `Cannot restore segment without assignment definition: ${segment.assignment}`);
+  book.order.splice(Math.min(segment.position, book.order.length), 0, segment.assignment);
+  for (const sr of segment.rows) { const row = findRow(book, sr.class, sr.student_id); if (row) row.segments[segment.assignment] = { present: sr.present, points: sr.points, stale: sr.stale }; }
+  return book;
+}
+export function extractClassRows(book: CourseBook, className: string): { book: CourseBook; rows: ExtractedRows['rows'] } {
+  const rows = book.rows.filter(r => r.class === className).map(r => ({ class: r.class, student_id: r.student_id, name: r.name, orphaned: r.orphaned, segments: JSON.parse(JSON.stringify(r.segments)) as Record<string, Segment> }));
+  book.rows = book.rows.filter(r => r.class !== className);
+  return { book, rows };
+}
+export function restoreClassRows(book: CourseBook, rows: ExtractedRows['rows']): CourseBook {
+  for (const r of rows) assert(!findRow(book, r.class, r.student_id), `Restore collision: gradebook row already exists: ${r.class}/${r.student_id}`);
+  book.rows.push(...rows.map(r => ({ ...r, segments: JSON.parse(JSON.stringify(r.segments)) as Record<string, Segment> })));
+  assertNoDup(book); return book;
+}
