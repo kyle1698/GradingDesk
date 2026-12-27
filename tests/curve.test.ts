@@ -17,8 +17,8 @@ describe('curves', () => {
     expect(curve({ kind: 'topAdd' }, [{ className: 'a', percent: 104 }, { className: 'a', percent: 60 }])).toEqual([104, 60]); expect(curveProblem({ kind: 'topAdd' })).toBeNull();
   });
   it('stops at 100% unless allowed, and keeps extra credit that was earned', () => {
-    const s = [90, 98, 104].map(percent => ({ className: 'a', percent }));
-    expect(curve({ kind: 'add', amount: 5 }, s)).toEqual([95, 100, 104]); expect(curve({ kind: 'add', amount: 5, over100: true }, s)).toEqual([95, 103, 109]);
+    const s = [80, 98, 104].map(percent => ({ className: 'a', percent }));
+    expect(curve({ kind: 'average', amount: 99 }, s)).toEqual([85, 100, 104]); expect(curve({ kind: 'average', amount: 99, over100: true }, s)).toEqual([85, 103, 109]);
   });
   it('never lowers a grade', () => {
     expect(curve({ kind: 'average', amount: 40 })).toEqual([50, 72, 64, 80]); expect(curve({ kind: 'top' }, [{ className: 'a', percent: 110 }, { className: 'a', percent: 50 }])).toEqual([110, 50]); expect(curve({ kind: 'top' }, [{ className: 'a', percent: 0 }])).toEqual([0]); expect(curve({ kind: 'top' }, [])).toEqual([]);
@@ -27,13 +27,13 @@ describe('curves', () => {
     expect(curve({ kind: 'average', amount: 75, classes: ['p2'] })).toEqual([64, 86, null, null]);
   });
   it('says what is wrong, and describes itself', () => {
-    expect(curveProblem({ kind: 'average' })).toMatch(/average to reach/); expect(curveProblem({ kind: 'add', amount: 0 })).toMatch(/above 0/); expect(curveProblem({ kind: 'top', classes: [] })).toMatch(/at least one class/); expect(curveProblem({ kind: 'top' })).toBeNull();
-    expect(describeCurve({ kind: 'average', amount: 75, classes: ['p2', 'p3'], perClass: true, over100: true })).toBe('average to 75%, p2 and p3, each class separately, can pass 100%'); expect(describeCurve({ kind: 'add', amount: 5 })).toBe('+5%');
+    expect(curveProblem({ kind: 'average' })).toMatch(/average to reach/); expect(curveProblem({ kind: 'average', amount: 0 })).toMatch(/above 0/); expect(curveProblem({ kind: 'top', classes: [] })).toMatch(/at least one class/); expect(curveProblem({ kind: 'top' })).toBeNull();
+    expect(describeCurve({ kind: 'average', amount: 75, classes: ['p2', 'p3'], perClass: true, over100: true })).toBe('average to 75%, p2 and p3, each class separately, can pass 100%'); expect(describeCurve({ kind: 'topAdd' })).toBe('top score to 100% by adding');
   });
   it('reaches final grades without changing scores; missing work is not curved', () => {
     const q = [{ id: 'q1', page: 1, region: { x: 0, y: 0, width: 0.5, height: 0.5 } }], key = { maxPoints: { q1: 20 } }, kids = [{ student_id: '01', name: 'Ann' }, { student_id: '02', name: 'Bob' }, { student_id: '03', name: 'Cat' }], book = emptyBook();
     addAssignment(book, 't1', q, key); linkClass(book, 't1', 'a1', kids); upsertGrade(book, 'a1', '01', 't1', { q1: '10' }, q, key); upsertGrade(book, 'a1', '02', 't1', { q1: '16' }, q, key);
-    const format: GradeFormat = { sections: [{ name: 'Tests', weight: 100, combine: 'percentages' }], assignments: { t1: { section: 'Tests', missingAs: 0, curve: { kind: 'add', amount: 10 } } }, finalCurve: { kind: 'add', amount: 15 } };
+    const format: GradeFormat = { sections: [{ name: 'Tests', weight: 100, combine: 'percentages' }], assignments: { t1: { section: 'Tests', missingAs: 0, curve: { kind: 'average', amount: 75 } } }, finalCurve: { kind: 'average', amount: 65 } };
     const [ann, bob, cat] = buildGradebook(book, format, [{ name: 'a1', entries: kids }], (_c, id) => id !== '03').students;
     expect(ann.scores.t1).toMatchObject({ earned: 10, points: { q1: '10' }, curved: 60 }); expect([ann.uncurved, ann.final]).toEqual([60, 75]); expect([bob.uncurved, bob.final]).toEqual([90, 100]);
     expect(cat.scores.t1).toMatchObject({ status: 'Missing', curved: null, counts: { earned: 0, max: 20 } });
