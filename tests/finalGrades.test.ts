@@ -58,3 +58,15 @@ describe('final grades', () => {
     expect(v.former).toBe(1); expect(v.students.map(s => s.scores.hw1.status)).toEqual(['Missing', 'N/A']);
   });
 });
+
+it('work that is N/A is left out completely, even when missing work counts as 0', () => {
+  const none = { present: false, points: {}, recheck: [] };
+  for (const combine of ['points', 'percentages'] as Combine[]) {
+    const c = course({ hw1: { max: 10, score: 8, section: 'Homework' }, hw2: { max: 10, section: 'Homework' }, t1: { max: 20, score: 10, section: 'Tests' } }, [['Homework', 40, combine], ['Tests', 60, combine]]);
+    c.format.assignments.hw2.missingAs = 0; const ann = () => c.view().students[0];
+    expect(ann().scores.hw2.status).toBe('Missing'); expect(ann().sections[0].percent).toBe(40); // 8 out of 20: missing counts here
+    c.book.rows.find(r => r.student_id === '01')!.segments.hw2 = none; // N/A
+    expect(ann().scores.hw2.status).toBe('N/A'); expect(ann().sections[0].percent).toBe(80); expect(ann().final).toBeCloseTo(0.4 * 80 + 0.6 * 50); // 8 out of 10
+    c.book.rows.find(r => r.student_id === '01')!.segments.hw1 = none; expect(ann().sections[0].percent).toBeNull(); expect(ann().final).toBeCloseTo(50); // a section with only N/A drops out
+  }
+});

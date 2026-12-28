@@ -182,9 +182,14 @@ export default function App() {
 
   // Selecting. Anything that leaves or replaces the current view goes through change().
   const unsaved = grading ? [...editedIds(questions, grading.savedPoints, grading.points), ...(grading.strokes !== grading.savedStrokes ? ['pen marks'] : [])] : []; // what the open student would lose
+  const gradingName = grading ? `${grading.student.student_id} ${grading.student.name}`.trim() : '';
+  useEffect(() => { void attempt(() => invoke('unsaved:set', unsaved.length ? { student: gradingName, what: unsaved.join(', ') } : null)); }, [gradingName, unsaved.join()]);
   const okToLeave = async () => {
     await flushSave();
-    if (unsaved.length && !confirm(`Changes for ${grading!.student.student_id} aren't saved: ${unsaved.join(', ')}. Discard them?`)) return false;
+    if (unsaved.length) {
+      const answer: 'save' | 'discard' | 'cancel' = await invoke('unsaved:ask', gradingName, unsaved.join(', '));
+      if (answer === 'cancel') return false; if (answer === 'save') await writeGrades(); // throws if it can't, which stops the move
+    }
     if (heldRef.current && !confirm(`Your question changes to ${heldRef.current.assignment} aren't saved. Discard them?`)) return false;
     if (heldRef.current) await loadAssignment(course, assignment); else closeGrading();
     return true;
@@ -212,6 +217,8 @@ export default function App() {
     try { if (!(await invoke('workspace:pick-default'))) return null; } catch (e) { return errorText(e); }
     if (!ws.chosen) return openDefault(); await attempt(loadWorkspace); return null;
   };
+  const saveAndLeave = useRef(async (_how: string) => {}); // set below, once it can save
+  useEffect(() => { (window as any).api?.onSaveAndLeave((how: string) => void saveAndLeave.current(how)); }, []);
   useEffect(() => { (window as any).api?.onSettings(() => { if (!document.querySelector('dialog[open]')) setAskDefault(true); }); }, []); // one window at a time
   const classRowClick = (cl: string, e: React.MouseEvent) => {
     const idx = classes.indexOf(cl);
@@ -449,17 +456,24 @@ export default function App() {
     lastEdit.current = 'text';
     setGrading(g => g && { ...g, points: { ...g.points, [id]: v } });
   };
-  const confirmGrades = () => attempt(async () => {
-    if (!grading) return; const { student, points } = grading;
+  // Writes every edit of the open student. `confirmed` is a question that was looked at, which also clears its recheck.
+  const writeGrades = async (confirmed?: string): Promise<string[]> => {
+    if (!grading) throw new Error('No student is open.'); const { student, points, strokes } = grading;
     const wrong = questions.find(q => !isEmpty(points[q.id]) && parsePoints(points[q.id]) === null);
     if (wrong) { if (questions[grading.qIndex].id !== wrong.id) await showQuestion(grading, questions.indexOf(wrong)); throw new Error(`Points for ${wrong.id} aren't a number: ${points[wrong.id]}`); }
-    const current = questions[grading.qIndex].id, wrote = [...describeSave(questions, key.maxPoints, grading.savedPoints, points, grading.recheck.includes(current) ? current : null), ...(grading.strokes !== grading.savedStrokes ? ['pen marks'] : [])], who = `${student.student_id} ${student.name}`.trim();
-    const recheck = grading.recheck.filter(id => id !== current);
-    await invoke('grade:save', course, assignment, grading.className, student.student_id, points, grading.strokes, current);
-    setGrading(g => g && { ...g, savedPoints: points, savedStrokes: grading.strokes, recheck });
-    setGradeStatus(''); setLastSave(wrote.length ? `Saved ${who}: ${wrote.join(', ')}` : `Nothing new to save for ${who}`);
+    const wrote = [...describeSave(questions, key.maxPoints, grading.savedPoints, points, confirmed && grading.recheck.includes(confirmed) ? confirmed : null), ...(strokes !== grading.savedStrokes ? ['pen marks'] : [])];
+    const recheck = grading.recheck.filter(id => id !== confirmed);
+    await invoke('grade:save', course, assignment, grading.className, student.student_id, points, strokes, confirmed);
+    setGrading(g => g && { ...g, savedPoints: points, savedStrokes: strokes, recheck });
+    setGradeStatus(''); setLastSave(wrote.length ? `Saved ${gradingName}: ${wrote.join(', ')}` : `Nothing new to save for ${gradingName}`);
     (await loadCounts(course, assignment)).show(); await refreshMarked(grading.className);
     if (className) await loadClass(course, assignment, className);
+    return recheck;
+  };
+  const saveGrades = () => attempt(() => writeGrades());
+  saveAndLeave.current = async how => { if (await saveGrades()) await attempt(() => invoke('unsaved:leave', how)); };
+  const saveAndNext = () => attempt(async () => {
+    if (!grading) return; const { points } = grading, recheck = await writeGrades(questions[grading.qIndex].id);
     if (grading.regrade) {
       if (grading.qIndex < questions.length - 1) await showQuestion(grading, grading.qIndex + 1); else await regradeNext(grading.regrade);
       return;
@@ -492,9 +506,11 @@ export default function App() {
     const s = byId.get(id); if (!s || !assignment) return;
     if (!canGrade) { setGradeStatus(''); return; } // the reason is already shown next to Grade
     if (!s.file) { setGradeStatus(`${id} has no PDF yet. Use Upload student submissions.`); return; }
-    const first = questions.findIndex(q => isDue(q, s.segment?.points ?? {}, s.segment?.recheck ?? []));
-    const asked = questions.findIndex(q => q.id === question);
-    void change(() => openStudent(s, className, asked >= 0 ? asked : Math.max(0, first), null, asked < 0 && first < 0 ? [] : null));
+    void change(async () => {
+      const now = (await classWork(course, assignment, className)).students.find(x => x.student_id === id) ?? s; // leaving the last student may have saved this one
+      const first = questions.findIndex(q => isDue(q, now.segment?.points ?? {}, now.segment?.recheck ?? [])), asked = questions.findIndex(q => q.id === question);
+      await openStudent(now, className, asked >= 0 ? asked : Math.max(0, first), null, asked < 0 && first < 0 ? [] : null);
+    });
   };
   useEffect(() => { if (toOpen) { setToOpen(null); clickStudent(toOpen.student_id, toOpen.question); } }, [toOpen]);
   const studentBadge = (id: string) => {
@@ -574,6 +590,7 @@ export default function App() {
     if (e.key === 'Escape' && (drawing || adjusting)) { stopDrawing(); return; }
     const mod = e.metaKey || e.ctrlKey, field = e.target instanceof HTMLInputElement ? e.target : null;
     if (mod && (e.key === '[' || e.key === ']') || e.altKey && !field && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); step(e.key === '[' || e.key === 'ArrowLeft' ? -1 : 1); return; }
+    if (mod && e.key.toLowerCase() === 's' && !e.shiftKey && !e.altKey) { e.preventDefault(); if (view === 'grading' && grading) { if (unsaved.length && !e.repeat) void saveGrades(); } else void flushSave(); return; }
     const redo = mod && (e.key.toLowerCase() === 'z' && e.shiftKey || e.key === 'y'); if (!redo && !(mod && e.key.toLowerCase() === 'z') || view !== 'grading') return;
     if (grading) {
       if (field && lastEdit.current === 'text') return; // the text field undoes its own typing
@@ -669,14 +686,15 @@ export default function App() {
       {grading && q && <section className="grading" ref={gradingRef}>
         <div className="grade-top">
           <div className="grade-title"><h3>{grading.recheck.includes(q.id) ? 'Rechecking' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
-            {unsaved.length > 0 && <span className="badge not-ready" title="Confirm &amp; save writes these to the gradebook">Not saved: {unsaved.join(', ')}</span>}
+            {unsaved.length > 0 && <span className="badge not-ready" title="Not in the gradebook yet">Not saved: {unsaved.join(', ')}</span>}
             {grading.recheck.length > 0 && <span className="badge warn">To recheck: {grading.recheck.join(', ')}</span>}
             <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title={`${MOD}Z, or ${MAC ? '⇧⌘' : 'Ctrl+Shift+'}Z to redo`} disabled={!grading.undo.length} onClick={undoStroke}>Undo</button>
               <button type="button" className={linkMoves ? 'on' : ''} aria-pressed={linkMoves} title="Move and zoom the student's page and the key together" onClick={() => { setLinkMoves(!linkMoves); localStorage.setItem('linkMoves', linkMoves ? 'no' : 'yes'); }}>Link movement</button>
               <button type="button" className={fullPages ? 'on' : ''} aria-pressed={fullPages} title={grading.pageMismatch ? "Always on here: the page count differs from the key" : 'Show whole pages instead of just this question'} disabled={grading.pageMismatch} onClick={() => showQuestion(grading, grading.qIndex, !grading.showFull)}>Full pages</button></span></div>
-          <form className="grade-bar" onSubmit={e => { e.preventDefault(); void confirmGrades(); }}>
+          <form className="grade-bar" onSubmit={e => { e.preventDefault(); void saveAndNext(); }}>
             <label>{q.id} points (max {key.maxPoints[q.id] ?? 'not set'}) <input key={`${grading.className}/${grading.student.student_id}/${q.id}`} autoFocus onFocus={e => e.target.select()} inputMode="decimal" className={bad(notNumber)} value={grading.points[q.id] ?? ''} onChange={e => setPoints(q.id, e.target.value)} /></label><Why text={notNumber && 'Use a number like 7, 7.5 or .5'} />
-            <button type="submit" className="primary">Confirm &amp; save</button>
+            <button type="submit" className="primary" title="Save everything changed for this student, then go to the next question that needs grading (Enter)">Save &amp; next</button>
+            <button type="button" title={`Save and stay here (${MOD}S)`} disabled={!unsaved.length} onClick={saveGrades}>Save</button>
             <button type="button" disabled={grading.qIndex === 0} onClick={() => showQuestion(grading, grading.qIndex - 1)}>Previous</button><button type="button" disabled={grading.qIndex === questions.length - 1} onClick={() => showQuestion(grading, grading.qIndex + 1)}>Next</button>
             <button type="button" onClick={() => change(async () => {})}>Close</button>{lastSave && <span className="saved" role="status">{lastSave}</span>}
           </form>

@@ -451,6 +451,13 @@ handle('submissions:plan', async (course: string, assignment: string, files: Pic
   }
   return { matches: out, skipped };
 });
+// Unsaved points and pen marks. The page keeps `unsaved` current, because closing can't wait for it to answer.
+let unsaved: { student: string; what: string } | null = null, leaving: 'reload' | 'close' | 'quit' = 'reload';
+const askToSave = (student: string, what: string) => ({ type: 'question' as const, buttons: ['Save changes', 'Discard', 'Cancel'], defaultId: 0, cancelId: 2, message: `Save changes for ${student}?`, detail: `Not saved yet: ${what}.` });
+ipcMain.handle('unsaved:set', (_e, now: typeof unsaved) => { unsaved = now; });
+ipcMain.handle('unsaved:ask', async (_e, student: string, what: string) => (['save', 'discard', 'cancel'] as const)[(await dialog.showMessageBox(win(), askToSave(student, what))).response]);
+ipcMain.handle('unsaved:leave', (_e, how: typeof leaving) => { if (how === 'quit') app.quit(); else if (how === 'close') win().close(); else win().webContents.reload(); }); // saved, so carry on with what the user was doing
+app.on('before-quit', () => { leaving = 'quit'; });
 ipcMain.handle('submissions:ask-replace', async (_e, ids: string[], graded: number, fresh: number) => {
   const choices = [...(fresh ? [['new', `Add ${fresh} new only`]] : []), ['replace', fresh ? 'Replace and add all' : 'Replace'], ['cancel', 'Cancel']];
   const { response } = await dialog.showMessageBox(win(), {
@@ -607,8 +614,16 @@ function createWindow() {
   mainWin = w;
   if (state?.maximized) w.maximize();
   rememberWindow(w);
+  unsaved = null; leaving = 'reload';
+  w.on('close', () => { leaving = leaving === 'quit' ? 'quit' : 'close'; });
   w.webContents.on('will-prevent-unload', e => { // the page has unsaved work; preventDefault() here means leave anyway
-    const choice = dialog.showMessageBoxSync(w, { type: 'warning', buttons: ['Keep working', 'Discard changes'], defaultId: 0, cancelId: 0, message: "Your latest changes aren't saved.", detail: 'Go back and save them, or discard them.' });
+    const how = leaving; leaving = 'reload';
+    if (unsaved) {
+      const choice = dialog.showMessageBoxSync(w, askToSave(unsaved.student, unsaved.what));
+      if (choice === 0) w.webContents.send('save-and-leave', how); else if (choice === 1) e.preventDefault();
+      return;
+    }
+    const choice = dialog.showMessageBoxSync(w, { type: 'warning', buttons: ['Keep working', 'Discard changes'], defaultId: 0, cancelId: 0, message: "Your latest changes to the key aren't saved.", detail: 'Go back to confirm them, or discard them.' });
     if (choice === 1) e.preventDefault();
   });
   if (process.env.VITE_DEV_SERVER_URL) w.loadURL(process.env.VITE_DEV_SERVER_URL); else w.loadFile(path.join(__dirname, '../../../dist/index.html'));
