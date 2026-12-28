@@ -3,6 +3,8 @@
 // Also holds what the teacher decided for one student's assignment. It never changes scores; gradebook.csv stays the record of what happened.
 import { curveProblem, type Curve } from './curve';
 
+// The format of a course's files, gradebook.csv included. Raise it when a course needs updating to be opened by a new version.
+export const FORMAT_VERSION = 1;
 export type Combine = 'percentages' | 'points'; // average each assignment's percentage, or points earned out of points possible
 export interface Section { name: string; weight: number; combine: Combine; dropLowest?: number } // dropLowest: how many of each student's lowest scores to leave out
 export interface AssignmentRule { section: string; missingAs?: number; latePenalty?: number; curve?: Curve } // missingAs: percent that missing work counts as; left out means it doesn't count. latePenalty: percentage points taken off late work
@@ -51,6 +53,14 @@ export function validateRules(doc: unknown): GradebookRules {
   const problem = formatProblem(d); if (problem) throw new Error(`Invalid gradebook rules: ${problem}`);
   return d;
 }
+
+export function isNewerFormat(doc: unknown): boolean {
+  const version = (doc as { version?: unknown } | null)?.version ?? 1; // a few test courses were made just before versions were written
+  if (!Number.isInteger(version) || (version as number) < 1) throw new Error(`Invalid gradebook rules: version ${JSON.stringify(version)}.`);
+  return (version as number) > FORMAT_VERSION;
+}
+export function rulesFromFile(doc: unknown): GradebookRules { const { version: _, ...rules } = validateRules(doc) as GradebookRules & { version?: number }; return rules; }
+export const rulesToFile = (rules: GradebookRules) => ({ version: FORMAT_VERSION, ...validateRules(rules) });
 
 // Without a choice to make, a new assignment goes in the only section.
 export function withAssignment(f: GradebookRules, assignment: string, section?: string, rest: Omit<AssignmentRule, 'section'> = {}): GradebookRules {

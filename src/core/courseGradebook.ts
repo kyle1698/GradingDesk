@@ -75,13 +75,14 @@ function readHeader(header: string[]): { order: string[]; defs: Defs } {
     for (const c of [total ?? `${a}_total`, `${a}_percent`, `${a}_submitted`, `${a}_late`, `${a}_stale`]) assert(left.delete(c), `the column ${c} is missing.`);
     defs[a] = { questions: [], key: { maxPoints: {} } };
   }
-  const longestFirst = [...order].sort((x, y) => y.length - x.length); // so a question of 'unit_1' isn't taken for one of 'unit'
+  const unknown: string[] = [], longestFirst = [...order].sort((x, y) => y.length - x.length); // so a question of 'unit_1' isn't taken for one of 'unit'
   for (const column of left) {
-    const a = longestFirst.find(x => column.startsWith(`q_${x}_`)); assert(a !== undefined, `there's no assignment for the column ${column}.`);
+    const a = longestFirst.find(x => column.startsWith(`q_${x}_`)); if (a === undefined) { unknown.push(column); continue; }
     const [, id, max] = /^(.+?)(?:_(\d+(?:\.\d+)?)pts)?$/.exec(column.slice(`q_${a}_`.length)) ?? []; assert(id, `the column ${column} has no question.`);
     assert(!defs[a].questions.some(q => q.id === id), `question ${id} of ${a} has two columns.`);
     defs[a].questions.push({ id }); if (max !== undefined) defs[a].key.maxPoints[id] = Number(max);
   }
+  assert(!unknown.length, `it has columns this version doesn't know: ${unknown.join(', ')}. It may be from a newer version of GradingDesk.`);
   for (const a of order) defs[a].questions = inOrder(defs[a].questions);
   return { order, defs };
 }

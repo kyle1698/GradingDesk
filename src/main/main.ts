@@ -16,7 +16,7 @@ import type { AnswerKey, ManifestEntry } from '../core/types';
 import { boxesOf, validateAnswerKey, validateBoxes, withBoxes } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
-import { pickChoices, renameInRules, setChoice, setCurve, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
+import { isNewerFormat, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
 import { questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
 import { isLocked, lockedMessage } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
@@ -95,13 +95,19 @@ async function readJson(file: string): Promise<any> { // null if there's no such
 }
 const rulesFile = (course: string) => path.join(courseDir(course), 'gradebook_rules.json');
 const madeByOlder = (course: string) => new Error(`${course} was made with an older version of GradingDesk, so this version can't open it. Create the course again and reuse its files: they're all still in ${courseDir(course)}.`);
-// Null if the course has none yet, until the teacher sets them.
-async function readRules(course: string): Promise<GradebookRules | null> {
+// The contents of the rules file, once it's clear this version may open the course. Later formats get updated here, after a copy of the old files is kept.
+async function openRules(course: string): Promise<unknown> {
   const doc = await readJson(rulesFile(course));
   if (doc === null) { if (existsSync(path.join(courseDir(course), 'grade_format.json'))) throw madeByOlder(course); return null; }
-  try { return validateRules(doc); } catch (e: any) { throw new Error(`Cannot read ${rulesFile(course)}: ${e?.message ?? e}`); }
+  if (isNewerFormat(doc)) throw new Error(`${course} was made with a newer version of GradingDesk. Update GradingDesk to open it. Nothing was changed.`);
+  return doc;
 }
-const saveRules = (course: string, rules: GradebookRules) => atomicWrite(rulesFile(course), JSON.stringify(validateRules(rules), null, 2));
+// Null if the course has none yet, until the teacher sets them.
+async function readRules(course: string): Promise<GradebookRules | null> {
+  const doc = await openRules(course); if (doc === null) return null;
+  try { return rulesFromFile(doc); } catch (e: any) { throw new Error(`Cannot read ${rulesFile(course)}: ${e?.message ?? e}`); }
+}
+const saveRules = (course: string, rules: GradebookRules) => atomicWrite(rulesFile(course), JSON.stringify(rulesToFile(rules), null, 2));
 async function readBook(file: string): Promise<CourseBook | null> { // null if there's no such file
   const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null); if (text === null) return null;
   // Never fall back to an empty book: the next save would erase every grade.
@@ -116,8 +122,9 @@ async function addBoxes(def: Defs[string], dir: string) {
   def.questions = withBoxes(def.questions, boxes);
 }
 async function loadBook(course: string): Promise<CourseBook> {
+  await openRules(course); // first, so nothing is written to a course from a newer version
   const folders = await listDirs(path.join(courseDir(course), 'assignments')), text = await ifMissing(fs.readFile(gbFile(course), 'utf8'), '');
-  if (existsSync(path.join(courseDir(course), 'grade_format.json')) && !existsSync(rulesFile(course)) || isOldGradebook(text)) throw madeByOlder(course);
+  if (isOldGradebook(text)) throw madeByOlder(course);
   const book = await readBook(gbFile(course)) ?? emptyBook();
   const noColumns = folders.filter(a => !book.order.includes(a)), noFolder = book.order.filter(a => !folders.includes(a));
   if (noColumns.length || noFolder.length) throw new Error(`The gradebook ${gbFile(course)} doesn't match the folders in assignments.${noColumns.length ? ` Not in the gradebook: ${noColumns.join(', ')}.` : ''}${noFolder.length ? ` No folder: ${noFolder.join(', ')}.` : ''} No changes were made.`);
@@ -363,9 +370,9 @@ handle('class:list', async (course: string) => (await listDir(path.join(courseDi
 handle('class:create', async (course: string, name: string, csvText?: string) => { // csvText: its students, if there's a list already
   assertName(name); await assertDir(courseDir(course), 'Course');
   if ((await listDir(path.join(courseDir(course), 'manifests'))).some(f => f.replace(/\.csv$/i, '').toLowerCase() === name.toLowerCase())) throw new Error(`Class already exists: ${name}`);
-  const entries = csvText === undefined ? [] : parseImport(csvText).entries;
+  const entries = csvText === undefined ? [] : parseImport(csvText).entries, book = await loadBook(course);
   if (entries.length) {
-    await assertOneClassEach(course, name, entries); const book = await loadBook(course);
+    await assertOneClassEach(course, name, entries);
     await saveBook(course, applyManifestReplace(book, name, [], entries, linkedTo(course, book, name)).book); // before the list, like manifest:replace
   }
   await atomicWrite(manifestFile(course, name), manifestToCsv(entries));

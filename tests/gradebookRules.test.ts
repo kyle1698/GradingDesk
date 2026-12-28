@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatProblem, formatProblems, isTotalPoints, pickChoices, renameInRules, setChoice, setCurve, withChoices, withoutChoices, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
+import { formatProblem, formatProblems, FORMAT_VERSION, isNewerFormat, isTotalPoints, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, withChoices, withoutChoices, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
 
 const weighted: GradebookRules = { sections: [{ name: 'Homework', weight: 40, combine: 'percentages' }, { name: 'Tests', weight: 60, combine: 'points' }], assignments: { hw1: { section: 'Homework' } } };
 const weights = (...w: number[]) => formatProblem({ sections: w.map((weight, i) => ({ name: `s${i}`, weight, combine: 'points' })), assignments: {} });
@@ -51,4 +51,8 @@ it("a student's own choices follow the assignment, and go to the trash with it",
 it('checks drop lowest and the late penalty', () => {
   const drop = (dropLowest: number) => formatProblems({ ...weighted, sections: [weighted.sections[0], { ...weighted.sections[1], dropLowest }] }).map(p => [p.section, p.field]);
   expect(drop(1)).toEqual([]); for (const n of [0, -1, 1.5, NaN]) expect(drop(n)).toEqual([[1, 'dropLowest']]); expect(() => validateRules({ ...weighted, assignments: { hw1: { section: 'Homework', latePenalty: 101 } } })).toThrow(/Invalid gradebook rules/);
+});
+it('the file says which format it is, and a newer one is recognized', () => {
+  const file = JSON.parse(JSON.stringify(rulesToFile(weighted))); expect(Object.keys(file)[0]).toBe('version'); expect(file.version).toBe(FORMAT_VERSION); expect(rulesFromFile(file)).toEqual(weighted);
+  expect(isNewerFormat(file)).toBe(false); expect(isNewerFormat({ ...weighted })).toBe(false); expect(isNewerFormat({ version: FORMAT_VERSION + 1, other: 'shape' })).toBe(true); for (const version of ['2', 0, 1.5]) expect(() => isNewerFormat({ version })).toThrow(/version/);
 });
