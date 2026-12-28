@@ -73,6 +73,10 @@ async function run(w) {
     await api('grade:save', 'Math 101', 'HW 1', 'Block A', '001', { q1: '5', q2: '5' }); assert.equal((await api('gradebook:read', 'Math 101')).students[0].final, 100);
     assert.deepEqual(fs.readdirSync(at()).filter(f => f.includes('.tmp')), []);
   });
+  await step("folders that aren't courses are left alone, and a lost gradebook isn't replaced", async () => {
+    fs.mkdirSync(path.join(home, 'GradingDesk', 'Photos', '2024'), { recursive: true }); assert.deepEqual(await api('course:list'), ['Math 101']);
+    fs.renameSync(at('gradebook.csv'), at('away')); assert.deepEqual(await api('course:list'), ['Math 101']); assert.match((await call('gradebook:refresh', 'Math 101')).error ?? 'opened', /gradebook is missing/); assert(!fs.existsSync(at('gradebook.csv'))); fs.renameSync(at('away'), at('gradebook.csv'));
+  });
   await step('screens open', async () => {
     w.webContents.reload(); await wait(1500);
     for (const name of ['Math 101', 'Block A', 'HW 1']) { await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent === ${JSON.stringify(name)})`, name); await click(name); }

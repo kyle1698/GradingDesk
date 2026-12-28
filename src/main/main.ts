@@ -109,8 +109,9 @@ async function readRules(course: string): Promise<GradebookRules | null> {
 }
 const saveRules = (course: string, rules: GradebookRules) => atomicWrite(rulesFile(course), JSON.stringify(rulesToFile(rules), null, 2));
 async function readBook(file: string): Promise<CourseBook | null> { // null if there's no such file
-  const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null); if (text === null) return null;
-  // Never fall back to an empty book: the next save would erase every grade.
+  const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null); return text === null ? null : parseBook(text, file);
+}
+function parseBook(text: string, file: string): CourseBook { // never falls back to an empty book: the next save would erase every grade
   try { return parseCourseGradebook(text); } catch (e: any) { throw new Error(`Cannot read the gradebook ${file}: ${String(e?.message ?? e).replace(/\.?$/, '.')} No changes were made.`); }
 }
 const keyFile = (dir: string) => path.join(dir, 'key.json');
@@ -123,9 +124,10 @@ async function addBoxes(def: Defs[string], dir: string) {
 }
 async function loadBook(course: string): Promise<CourseBook> {
   await openRules(course); // first, so nothing is written to a course from a newer version
-  const folders = await listDirs(path.join(courseDir(course), 'assignments')), text = await ifMissing(fs.readFile(gbFile(course), 'utf8'), '');
+  const folders = await listDirs(path.join(courseDir(course), 'assignments')), text = await ifMissing<string | null>(fs.readFile(gbFile(course), 'utf8'), null);
+  if (text === null) throw new Error(`The gradebook is missing: ${gbFile(course)}. No changes were made.`);
   if (isOldGradebook(text)) throw madeByOlder(course);
-  const book = await readBook(gbFile(course)) ?? emptyBook();
+  const book = parseBook(text, gbFile(course));
   const noColumns = folders.filter(a => !book.order.includes(a)), noFolder = book.order.filter(a => !folders.includes(a));
   if (noColumns.length || noFolder.length) throw new Error(`The gradebook ${gbFile(course)} doesn't match the folders in assignments.${noColumns.length ? ` Not in the gradebook: ${noColumns.join(', ')}.` : ''}${noFolder.length ? ` No folder: ${noFolder.join(', ')}.` : ''} No changes were made.`);
   for (const a of book.order) await addBoxes(book.defs[a], assignmentDir(course, a));
@@ -239,7 +241,9 @@ ipcMain.handle('workspace:show', async () => { const err = await shell.openPath(
 handle('workspace:use-default', async () => useWorkspace(await setDefault((await loadSettings()).home ?? suggestedRoot())));
 
 // Courses
-handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.')).sort());
+// A workspace can hold other folders. Anything with a part of a course is listed, so a damaged one can say what's wrong.
+const COURSE_PARTS = ['gradebook.csv', 'gradebook_rules.json', 'grade_format.json', 'manifests', 'assignments'];
+handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.') && COURSE_PARTS.some(p => existsSync(path.join(courseDir(n), p)))).sort());
 handle('course:create', async (name: string, rules: GradebookRules) => {
   assertName(name); await assertUniqueDir(root(), name, 'Course'); validateRules(rules); // before making any folders
   await fs.mkdir(path.join(courseDir(name), 'manifests'), { recursive: true }); await fs.mkdir(path.join(courseDir(name), 'assignments'), { recursive: true });
