@@ -4,6 +4,7 @@ import { parseManifest, matchPdfs, sharedIds } from '../src/core/manifest';
 import { validateName } from '../src/core/names';
 import { adjustRegion, freshQuestions, missingKeyQuestions, questionsWithoutBox, validateRegion } from '../src/core/regions';
 import { parsePoints } from '../src/core/gradebook';
+import { describeSave, editedIds } from '../src/core/edits';
 import { usableWindowState } from '../src/core/windowState';
 import { planSubmissions } from '../src/core/submissions';
 import type { Question, KeyDoc } from '../src/core/types';
@@ -275,5 +276,17 @@ describe('questions without a box', () => {
     near(adjustRegion(r, 'move', .1, -.1), { x: .3, y: .1, width: .4, height: .2 }); near(adjustRegion(r, 'move', 5, 5), { x: .6, y: .8, width: .4, height: .2 });
     near(adjustRegion(r, 'nw', -.1, .1), { x: .1, y: .3, width: .5, height: .1 }); near(adjustRegion(r, 'e', .1, .9), { x: .2, y: .2, width: .5, height: .2 }); near(adjustRegion(r, 'w', 9, 0), { x: .59, width: .01 });
     for (const h of ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw', 'move']) for (const d of [-3, -.1234567, .0371, 3]) expect(validateRegion(adjustRegion(r, h, d, -d))).toBeNull();
+  });
+});
+
+describe('unsaved edits', () => {
+  it('lists real changes only', () => {
+    expect(editedIds(qs, { q1: '0.5', q2: '' }, { q1: '.5' })).toEqual([]); expect(editedIds(qs, {}, { q1: '0' })).toEqual(['q1']);
+    expect(editedIds(qs, { q1: '4', q2: '3' }, { q1: '', q2: 'x' })).toEqual(['q1', 'q2']); expect(editedIds(qs, { q1: '4' }, { q1: '4.0' })).toEqual([]);
+  });
+  it('says what a save wrote', () => {
+    expect(describeSave(qs, key.maxPoints, { q2: '3' }, { q1: '.5', q2: '4' }, null)).toEqual(['q1 0.5/10', 'q2 4/10 (was 3)']);
+    expect(describeSave(qs, key.maxPoints, { q1: '3', q2: '4' }, { q1: '', q2: '4' }, 'q2')).toEqual(['q1 cleared (was 3)', 'q2 rechecked, still 4/10']);
+    expect(describeSave(qs, key.maxPoints, { q1: '3' }, { q1: '3' }, null)).toEqual([]);
   });
 });

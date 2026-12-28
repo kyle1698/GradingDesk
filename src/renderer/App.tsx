@@ -22,6 +22,7 @@ import { locate, placer } from '../core/align';
 import { useLayout } from './layout';
 import { Column } from './Column';
 import { KeyPage } from './KeyPage';
+import { describeSave, editedIds } from '../core/edits';
 import { parsePoints } from '../core/gradebook';
 import { matchPdfs } from '../core/manifest';
 import { freshQuestions, inOrder, isDrawn, validateRegion, missingKeyQuestions, questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
@@ -36,8 +37,8 @@ type Queue = { classes: string[]; only: 'ungraded' | 'recheck' };
 type LastPlace = { workspace: string; view: 'grading' | 'gradebook'; course: string; className: string; assignment: string; place: Place; student: { id: string; question?: string } | null };
 type Stop = { view: 'grading' | 'gradebook'; course: string; place: Place; score?: OpenScore };
 type Target = { className: string; id: string };
-type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; redo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; dirty: boolean; showFull: boolean; pageMismatch: boolean; queue: Queue | null; regrade: Target[] | null; recheck: string[] };
-// queue: students being graded in a row. regrade: visit every question, then these students.
+type Grading = Views & { fits: Fits; strokes: Stroke[]; undo: Stroke[][]; redo: Stroke[][]; student: Student; className: string; file: string; qIndex: number; points: Record<string, string>; savedPoints: Record<string, string>; savedStrokes: Stroke[]; showFull: boolean; pageMismatch: boolean; queue: Queue | null; regrade: Target[] | null; recheck: string[] };
+// savedPoints, savedStrokes: what's in the files, to tell what isn't saved yet. queue: students being graded in a row. regrade: visit every question, then these students.
 // recheck: questions this student still needs confirmed again.
 type KeySave = { course: string; assignment: string; doc: AnswerKey; warning?: string }; // warning: what saving would erase, shown until the teacher decides
 type Workspace = { path: string; default: string; chosen: boolean; first: boolean; recents: string[] };
@@ -76,7 +77,7 @@ export default function App() {
   const [questions, setQuestions] = useState<Question[]>([]); const [key, setKey] = useState<KeyDoc>({ maxPoints: {} });
   const [hasKeyPdf, setHasKeyPdf] = useState(false); const [keyImgs, setKeyImgs] = useState<string[]>([]); const [keyPages, setKeyPages] = useState(0); const [keyVersion, setKeyVersion] = useState(0); const [keyOpen, setKeyOpen] = useState(true); const [keySaves, setKeySaves] = useState(0);
   const [saveState, setSaveState] = useState(''); const [held, setHeldState] = useState<KeySave | null>(null); const heldRef = useRef<KeySave | null>(null);
-  const [students, setStudents] = useState<Student[]>([]); const [grading, setGrading] = useState<Grading | null>(null); const [gradeStatus, setGradeStatus] = useState(''); const [uploading, setUploading] = useState(false);
+  const [students, setStudents] = useState<Student[]>([]); const [grading, setGrading] = useState<Grading | null>(null); const [gradeStatus, setGradeStatus] = useState(''); const [lastSave, setLastSave] = useState(''); const [uploading, setUploading] = useState(false);
   const [issues, setIssues] = useState<string[]>([]); const [shared, setShared] = useState<{ classes: string[]; ids: string[] }[]>([]);
   const { layout, navRef, colRef, reset: resetLayout, dragHeight, dragColumn } = useLayout();
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
@@ -143,7 +144,7 @@ export default function App() {
   };
   const loadAssignment = async (c: string, a: string) => {
     const id = ++assignmentLoad.current;
-    closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); stopDrawing(); setBadPoints({}); setSaveState(''); setGradeStatus('');
+    closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); stopDrawing(); setBadPoints({}); setSaveState(''); setGradeStatus(''); setLastSave('');
     keyPast.current = []; keyFuture.current = [];
     setQuestions([]); setKey({ maxPoints: {} }); setHasKeyPdf(false); setKeyImgs([]); setKeyPages(0); setLinked([]);
     if (!c || !a) return;
@@ -180,9 +181,10 @@ export default function App() {
   }, [keyOpen, keyPages, keyVersion]);
 
   // Selecting. Anything that leaves or replaces the current view goes through change().
+  const unsaved = grading ? [...editedIds(questions, grading.savedPoints, grading.points), ...(grading.strokes !== grading.savedStrokes ? ['pen marks'] : [])] : []; // what the open student would lose
   const okToLeave = async () => {
     await flushSave();
-    if (grading?.dirty && !confirm(`Changes for ${grading.student.student_id} aren't saved. Discard them?`)) return false;
+    if (unsaved.length && !confirm(`Changes for ${grading!.student.student_id} aren't saved: ${unsaved.join(', ')}. Discard them?`)) return false;
     if (heldRef.current && !confirm(`Your question changes to ${heldRef.current.assignment} aren't saved. Discard them?`)) return false;
     if (heldRef.current) await loadAssignment(course, assignment); else closeGrading();
     return true;
@@ -198,7 +200,7 @@ export default function App() {
     setAssignment(a); setStudents([]); clearBulk();
     await Promise.all([loadAssignment(course, a), loadClass(course, a, className)]);
   };
-  const showClass = async (cl: string) => { setClassName(cl); setStudents([]); setGradeStatus(''); await loadClass(course, assignment, cl); };
+  const showClass = async (cl: string) => { setClassName(cl); setStudents([]); setGradeStatus(''); setLastSave(''); await loadClass(course, assignment, cl); };
   const switchWorkspace = (channel: string, ...args: string[]) => change(async () => {
     if (await invoke(channel, ...args)) await showWorkspace(); // null: picker cancelled
   });
@@ -374,7 +376,7 @@ export default function App() {
       const fits = pageMismatch ? [] : await aligner.student(path);
       const strokes: Stroke[] = await invoke('marks:read', course, assignment, cls, student.student_id);
       const views = await viewsFor(path, fits, questions[qIndex], pageMismatch);
-      if (id === gradingLoad.current) { setTool('pen'); setGrading({ fits, strokes, undo: [], redo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, dirty: false, showFull: false, pageMismatch, queue, regrade, recheck: student.segment?.recheck ?? [], ...views }); }
+      if (id === gradingLoad.current) { setTool('pen'); setGrading({ fits, strokes, undo: [], redo: [], student, className: cls, file: student.file, qIndex, points: { ...student.segment?.points }, savedPoints: { ...student.segment?.points }, savedStrokes: strokes, showFull: false, pageMismatch, queue, regrade, recheck: student.segment?.recheck ?? [], ...views }); }
       return true;
     } catch (e) {
       if (id !== gradingLoad.current) return true; // another student was opened meanwhile
@@ -424,9 +426,9 @@ export default function App() {
     const left = queue.only === 'ungraded' && rechecks ? ` ${rechecks} student(s) need a recheck.` : '';
     closeGrading(); setGradeStatus((skipped ? `Done, except ${skipped} student(s) with a missing or unreadable PDF.` : queue.only === 'recheck' ? 'All rechecked.' : 'All graded.') + left);
   };
-  const setStrokes = (change: (old: Stroke[]) => Stroke[]) => { lastEdit.current = 'marks'; setGrading(g => g && { ...g, dirty: true, strokes: change(g.strokes), undo: [...g.undo, g.strokes], redo: [] }); };
-  const undoStroke = () => setGrading(g => g && g.undo.length ? { ...g, dirty: true, strokes: g.undo[g.undo.length - 1], undo: g.undo.slice(0, -1), redo: [...g.redo, g.strokes] } : g);
-  const redoStroke = () => setGrading(g => g && g.redo.length ? { ...g, dirty: true, strokes: g.redo[g.redo.length - 1], redo: g.redo.slice(0, -1), undo: [...g.undo, g.strokes] } : g);
+  const setStrokes = (change: (old: Stroke[]) => Stroke[]) => { lastEdit.current = 'marks'; setGrading(g => g && { ...g, strokes: change(g.strokes), undo: [...g.undo, g.strokes], redo: [] }); };
+  const undoStroke = () => setGrading(g => g && g.undo.length ? { ...g, strokes: g.undo[g.undo.length - 1], undo: g.undo.slice(0, -1), redo: [...g.redo, g.strokes] } : g);
+  const redoStroke = () => setGrading(g => g && g.redo.length ? { ...g, strokes: g.redo[g.redo.length - 1], redo: g.redo.slice(0, -1), undo: [...g.undo, g.strokes] } : g);
   // Writes <id>_marked.pdf for fully graded students whose PDF is missing or out of date.
   const refreshMarked = (cls: string) => attempt(async () => {
     const failed: string[] = [];
@@ -445,15 +447,17 @@ export default function App() {
   const openMarked = () => attempt(async () => { await refreshMarked(className); await invoke('marked:open', course, assignment, className); });
   const setPoints = (id: string, v: string) => {
     lastEdit.current = 'text';
-    setGrading(g => g && { ...g, dirty: true, points: { ...g.points, [id]: v } });
+    setGrading(g => g && { ...g, points: { ...g.points, [id]: v } });
   };
   const confirmGrades = () => attempt(async () => {
     if (!grading) return; const { student, points } = grading;
     const wrong = questions.find(q => !isEmpty(points[q.id]) && parsePoints(points[q.id]) === null);
     if (wrong) { if (questions[grading.qIndex].id !== wrong.id) await showQuestion(grading, questions.indexOf(wrong)); throw new Error(`Points for ${wrong.id} aren't a number: ${points[wrong.id]}`); }
-    const current = questions[grading.qIndex].id, recheck = grading.recheck.filter(id => id !== current);
+    const current = questions[grading.qIndex].id, wrote = [...describeSave(questions, key.maxPoints, grading.savedPoints, points, grading.recheck.includes(current) ? current : null), ...(grading.strokes !== grading.savedStrokes ? ['pen marks'] : [])], who = `${student.student_id} ${student.name}`.trim();
+    const recheck = grading.recheck.filter(id => id !== current);
     await invoke('grade:save', course, assignment, grading.className, student.student_id, points, grading.strokes, current);
-    setGrading(g => g && { ...g, dirty: false, recheck }); setGradeStatus(`Saved ${student.student_id}.`);
+    setGrading(g => g && { ...g, savedPoints: points, savedStrokes: grading.strokes, recheck });
+    setGradeStatus(''); setLastSave(wrote.length ? `Saved ${who}: ${wrote.join(', ')}` : `Nothing new to save for ${who}`);
     (await loadCounts(course, assignment)).show(); await refreshMarked(grading.className);
     if (className) await loadClass(course, assignment, className);
     if (grading.regrade) {
@@ -578,7 +582,7 @@ export default function App() {
       e.preventDefault(); if (redo) stepKey(keyFuture.current, keyPast.current); else stepKey(keyPast.current, keyFuture.current);
     }
   };
-  const leaving = (e: BeforeUnloadEvent) => { void flushSave(); if (grading?.dirty || heldRef.current) e.preventDefault(); }; // the main process then asks
+  const leaving = (e: BeforeUnloadEvent) => { void flushSave(); if (unsaved.length || heldRef.current) e.preventDefault(); }; // the main process then asks
   const latest = useRef({ shortcut, step, leaving }); latest.current = { shortcut, step, leaving };
   useEffect(() => {
     const key = (e: KeyboardEvent) => latest.current.shortcut(e);
@@ -624,7 +628,7 @@ export default function App() {
       <Column title="Assignments" newLabel="assignment" items={sortAssignments(assignments, format, inSections ? sortBy : 'name')} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course} badge={sectionTag}
         onSelect={a => change(() => showAssignment(a))}
         onNew={() => setCreating('assignment')} menuItem={inSections ? { label: 'Change section', onClick: setMoving } : undefined}
-        headExtra={inSections && <select className="sort" aria-label="Sort assignments" value={sortBy} onChange={e => { const by = e.target.value as typeof sortBy; setSortBy(by); localStorage.setItem('assignmentSort', by); }}><option value="name">A–Z</option><option value="section">By section</option></select>}
+        headExtra={inSections && <select className="sort" aria-label="Sort assignments" value={sortBy} onChange={e => { const by = e.target.value as typeof sortBy; setSortBy(by); localStorage.setItem('assignmentSort', by); }}><option value="name">A–Z</option><option value="section">Section</option></select>}
         extra={assignment && classes.length > 0 && (classes.every(c => linkedNames.has(c)) ? <button onClick={() => unlink(linked.map(l => l.name))}>Unlink all classes</button> : <button onClick={() => link(classes.filter(c => !linkedNames.has(c)))}>Link all classes</button>)}
         onDelete={n => { if (confirm(`Move assignment ${n} and its grades to the trash?`)) void change(async () => { await invoke('assignment:delete', course, n); await loadCourse(course); if (n === assignment) await showAssignment(''); }); }}
         onRename={(from, to) => change(async () => { await invoke('assignment:rename', course, from, to); await loadCourse(course); if (from === assignment) await showAssignment(to); })} />
@@ -649,7 +653,7 @@ export default function App() {
           <button disabled={!hasKeyPdf || !keyDone} onClick={exportKey}>Export key</button></div>
       </div>
       <div className="bar-group">
-        <div className="bar-row"><h4>Grading</h4><span>{opening || gradeStatus}</span>{whyNot && <span className="needs-note">{keyProblem ? 'The key has to be valid first.' : classProblem}</span>}{aligning && <span className="badge">{aligning}</span>}</div>
+        <div className="bar-row"><h4>Grading</h4><span>{opening || gradeStatus}</span>{!grading && !opening && lastSave && <span className="saved">{lastSave}</span>}{whyNot && <span className="needs-note">{keyProblem ? 'The key has to be valid first.' : classProblem}</span>}{aligning && <span className="badge">{aligning}</span>}</div>
         <div className="bar-row">
           <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button>
           <button title="Only questions without points yet" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'ungraded' }))} disabled={!!keyProblem || uploading || !linked.length}>Grade remaining</button>
@@ -665,6 +669,7 @@ export default function App() {
       {grading && q && <section className="grading" ref={gradingRef}>
         <div className="grade-top">
           <div className="grade-title"><h3>{grading.recheck.includes(q.id) ? 'Rechecking' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
+            {unsaved.length > 0 && <span className="badge not-ready" title="Confirm &amp; save writes these to the gradebook">Not saved: {unsaved.join(', ')}</span>}
             {grading.recheck.length > 0 && <span className="badge warn">To recheck: {grading.recheck.join(', ')}</span>}
             <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title={`${MOD}Z, or ${MAC ? '⇧⌘' : 'Ctrl+Shift+'}Z to redo`} disabled={!grading.undo.length} onClick={undoStroke}>Undo</button>
               <button type="button" className={linkMoves ? 'on' : ''} aria-pressed={linkMoves} title="Move and zoom the student's page and the key together" onClick={() => { setLinkMoves(!linkMoves); localStorage.setItem('linkMoves', linkMoves ? 'no' : 'yes'); }}>Link movement</button>
@@ -673,7 +678,7 @@ export default function App() {
             <label>{q.id} points (max {key.maxPoints[q.id] ?? 'not set'}) <input key={`${grading.className}/${grading.student.student_id}/${q.id}`} autoFocus onFocus={e => e.target.select()} inputMode="decimal" className={bad(notNumber)} value={grading.points[q.id] ?? ''} onChange={e => setPoints(q.id, e.target.value)} /></label><Why text={notNumber && 'Use a number like 7, 7.5 or .5'} />
             <button type="submit" className="primary">Confirm &amp; save</button>
             <button type="button" disabled={grading.qIndex === 0} onClick={() => showQuestion(grading, grading.qIndex - 1)}>Previous</button><button type="button" disabled={grading.qIndex === questions.length - 1} onClick={() => showQuestion(grading, grading.qIndex + 1)}>Next</button>
-            <button type="button" onClick={() => change(async () => {})}>Close</button>
+            <button type="button" onClick={() => change(async () => {})}>Close</button>{lastSave && <span className="saved" role="status">{lastSave}</span>}
           </form>
           {grading.notice && <p className="notice">{grading.notice}</p>}
         </div>

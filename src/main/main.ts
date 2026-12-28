@@ -603,7 +603,7 @@ function rememberWindow(w: BrowserWindow) {
 const iconFile = () => path.join(__dirname, '../../../build/icon.png'); // installers get theirs from the same file, through electron-builder
 function createWindow() {
   const state = loadWindowState();
-  const w = new BrowserWindow({ width: 1280, height: 860, ...state?.bounds, minWidth: 700, minHeight: 400, icon: iconFile(), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+  const w = new BrowserWindow({ width: 1280, height: 860, ...state?.bounds, minWidth: 900, minHeight: 400, icon: iconFile(), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
   mainWin = w;
   if (state?.maximized) w.maximize();
   rememberWindow(w);

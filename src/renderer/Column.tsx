@@ -18,7 +18,7 @@ export function Column({ title, items, selected, width, colRef, onSelect, newLab
   const renameProblem = (name: string) => { const to = editDraft.trim(); return !to || to === name ? null : items.some(i => i !== name && i.toLowerCase() === to.toLowerCase()) ? `${to} already exists.` : validateName(to); };
   const commitRename = (name: string) => { const to = editDraft.trim(); if (renameProblem(name)) return; setEditing(null); if (to && to !== name) onRename?.(name, to); };
   return <div className="nav-col" ref={colRef} style={{ flex: `0 0 ${width}px` }}>
-    <div className="col-head">{title} <span className="badge">{items.length}</span>{headExtra}</div>
+    <div className="col-head"><span>{title}</span> <span className="badge">{items.length}</span>{headExtra}</div>
     <ul className="col-list" ref={list}>{!items.length && empty && <li className="empty">{empty}</li>}{items.map(n => {
       const action = rowAction?.(n);
       return <li key={n} className={`${n === selected ? 'sel' : ''}${greyed?.has(n) ? ' greyed' : ''}${bulk?.has(n) ? ' bulk' : ''}`}>
