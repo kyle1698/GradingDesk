@@ -63,8 +63,8 @@ async function run(w) {
     for (const channel of ['course:rules', 'gradebook:refresh', 'gradebook:read']) assert.match((await call(channel, 'Old')).error, /older version of GradingDesk/); await api('course:delete', 'Old');
   });
   await step('a course from a newer version is refused, unchanged', async () => {
-    const file = at('gradebook_rules.json'), rules = fs.readFileSync(file, 'utf8'), before = grades(); assert.equal(JSON.parse(rules).version, 1); fs.writeFileSync(file, JSON.stringify({ version: 2, new: 'shape' }));
-    for (const call1 of [['course:rules'], ['gradebook:refresh'], ['class:create', 'C'], ['course:set-rules', both], ['grade:save', 'HW 1', 'Block A', '001', { q1: '1' }]]) assert.match((await call(call1[0], 'Math 101', ...call1.slice(1))).error ?? `${call1[0]} worked`, /newer version of GradingDesk/);
+    const file = at('gradebook_rules.json'), rules = fs.readFileSync(file, 'utf8'), before = grades(); assert.equal(JSON.parse(rules).version, '0.3.0'); fs.writeFileSync(file, JSON.stringify({ version: '9.0.0', new: 'shape' }));
+    for (const call1 of [['course:rules'], ['gradebook:refresh'], ['class:create', 'C'], ['course:set-rules', both], ['grade:save', 'HW 1', 'Block A', '001', { q1: '1' }]]) assert.match((await call(call1[0], 'Math 101', ...call1.slice(1))).error ?? `${call1[0]} worked`, /needs GradingDesk 9\.0\.0 or later/);
     assert.equal(grades(), before); assert(!fs.existsSync(at('manifests', 'C.csv'))); fs.writeFileSync(file, rules);
   });
   if (process.platform === 'win32') await step('gradebook open in Excel: says so, loses nothing, then saves', async () => {

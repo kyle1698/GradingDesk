@@ -16,7 +16,7 @@ import type { AnswerKey, ManifestEntry } from '../core/types';
 import { boxesOf, validateAnswerKey, validateBoxes, withBoxes } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
-import { isNewerFormat, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
+import { needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
 import { questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
 import { isLocked, lockedMessage } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
@@ -99,7 +99,7 @@ const madeByOlder = (course: string) => new Error(`${course} was made with an ol
 async function openRules(course: string): Promise<unknown> {
   const doc = await readJson(rulesFile(course));
   if (doc === null) { if (existsSync(path.join(courseDir(course), 'grade_format.json'))) throw madeByOlder(course); return null; }
-  if (isNewerFormat(doc)) throw new Error(`${course} was made with a newer version of GradingDesk. Update GradingDesk to open it. Nothing was changed.`);
+  const needs = needsRelease(doc); if (needs) throw new Error(`${course} needs GradingDesk ${needs} or later, and this is ${app.getVersion()}. Update GradingDesk to open it. Nothing was changed.`);
   return doc;
 }
 // Null if the course has none yet, until the teacher sets them.

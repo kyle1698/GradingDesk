@@ -3,8 +3,9 @@
 // Also holds what the teacher decided for one student's assignment. It never changes scores; gradebook.csv stays the record of what happened.
 import { curveProblem, type Curve } from './curve';
 
-// The format of a course's files, gradebook.csv included. Raise it when a course needs updating to be opened by a new version.
-export const FORMAT_VERSION = 1;
+// The release that last changed the format of a course's files, gradebook.csv included. Not the release that saved them,
+// or two releases with the same format would refuse each other's courses.
+export const FORMAT_VERSION = '0.3.0';
 export type Combine = 'percentages' | 'points'; // average each assignment's percentage, or points earned out of points possible
 export interface Section { name: string; weight: number; combine: Combine; dropLowest?: number } // dropLowest: how many of each student's lowest scores to leave out
 export interface AssignmentRule { section: string; missingAs?: number; latePenalty?: number; curve?: Curve } // missingAs: percent that missing work counts as; left out means it doesn't count. latePenalty: percentage points taken off late work
@@ -54,10 +55,11 @@ export function validateRules(doc: unknown): GradebookRules {
   return d;
 }
 
-export function isNewerFormat(doc: unknown): boolean {
-  const version = (doc as { version?: unknown } | null)?.version ?? 1; // a few test courses were made just before versions were written
-  if (!Number.isInteger(version) || (version as number) < 1) throw new Error(`Invalid gradebook rules: version ${JSON.stringify(version)}.`);
-  return (version as number) > FORMAT_VERSION;
+// The release needed to open a course, or null if this one can.
+export function needsRelease(doc: unknown): string | null {
+  let version = (doc as { version?: unknown } | null)?.version; if (version === undefined || version === 1) version = '0.3.0'; // test courses from just before 0.3.0
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid gradebook rules: version ${JSON.stringify(version)}.`);
+  return version.localeCompare(FORMAT_VERSION, 'en', { numeric: true }) > 0 ? version : null;
 }
 export function rulesFromFile(doc: unknown): GradebookRules { const { version: _, ...rules } = validateRules(doc) as GradebookRules & { version?: number }; return rules; }
 export const rulesToFile = (rules: GradebookRules) => ({ version: FORMAT_VERSION, ...validateRules(rules) });

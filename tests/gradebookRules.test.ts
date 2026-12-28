@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatProblem, formatProblems, FORMAT_VERSION, isNewerFormat, isTotalPoints, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, withChoices, withoutChoices, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
+import { formatProblem, formatProblems, FORMAT_VERSION, isTotalPoints, needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, withChoices, withoutChoices, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
 
 const weighted: GradebookRules = { sections: [{ name: 'Homework', weight: 40, combine: 'percentages' }, { name: 'Tests', weight: 60, combine: 'points' }], assignments: { hw1: { section: 'Homework' } } };
 const weights = (...w: number[]) => formatProblem({ sections: w.map((weight, i) => ({ name: `s${i}`, weight, combine: 'points' })), assignments: {} });
@@ -54,5 +54,6 @@ it('checks drop lowest and the late penalty', () => {
 });
 it('the file says which format it is, and a newer one is recognized', () => {
   const file = JSON.parse(JSON.stringify(rulesToFile(weighted))); expect(Object.keys(file)[0]).toBe('version'); expect(file.version).toBe(FORMAT_VERSION); expect(rulesFromFile(file)).toEqual(weighted);
-  expect(isNewerFormat(file)).toBe(false); expect(isNewerFormat({ ...weighted })).toBe(false); expect(isNewerFormat({ version: FORMAT_VERSION + 1, other: 'shape' })).toBe(true); for (const version of ['2', 0, 1.5]) expect(() => isNewerFormat({ version })).toThrow(/version/);
+  expect([file, weighted, { version: 1 }, { version: '0.2.9' }].map(needsRelease)).toEqual([null, null, null, null]); expect(['0.3.1', '0.10.0', '1.0.0'].map(version => needsRelease({ version, other: 'shape' }))).toEqual(['0.3.1', '0.10.0', '1.0.0']);
+  for (const version of [2, '2', '0.3', '', null]) expect(() => needsRelease({ version })).toThrow(/version/);
 });
