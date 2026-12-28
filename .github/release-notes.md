@@ -2,19 +2,30 @@ An early test version of GradingDesk, an offline app for grading by hand: each s
 
 **Use made-up students, or keep your own copy of any real grades.** This version is new.
 
-## New in 0.2.0
+**Courses from 0.2.0 and 0.1.0 don't open in this version.** See *Updating* below before you install.
 
-- Add or fix students by hand with *Edit students*. No CSV needed.
-- Set up a key by entering how many questions it has, then draw a box for each. *Edit region* adjusts one.
-- *Link all classes*, change an assignment's section, and sort by section.
-- *Link movement* moves the student's page and the key together. With *Move* on, scrolling zooms.
-- GradingDesk opens where you left off.
-- Mistakes turn red, with the reason next to them. Points like `.5` work.
-- Fixed: students who showed N/A and couldn't be graded after their class list file was changed outside the app.
+## New in 0.3.0
 
-## Updating from 0.1.0
+- **Late work:** mark everyone who hasn't turned in an assignment as late, or just one student, and set how much late work loses.
+- **Change how one score counts:** click ▾ next to it in the gradebook to set the grade yourself or drop it.
+- **Drop lowest:** leave out each student's lowest scores in a section.
+- **Saving is clearer:** *Save & next* or *Save* (⌘S or Ctrl+S). A badge always says *Saved* or *Not saved*, and leaving a student asks first.
+- Max points show in the gradebook, like `10pts`. *Missing* is red, and *Late* is yellow.
+- *Upload student submissions* is now under Assignments.
+- GradingDesk asks before using a folder with other things in it as a workspace.
 
-No need to uninstall. Close GradingDesk, then install as below; on a Mac, choose *Replace* when asked. Your courses, grades and settings stay. Still, make a copy of your courses folder first.
+## Updating from 0.2.0 or 0.1.0
+
+The gradebook file changed, so older courses have to be created again, and **their grades don't carry over**. If you're in the middle of grading something you need, finish it before you update.
+
+1. Close GradingDesk and install as below. No need to uninstall; on a Mac, choose *Replace* when asked.
+2. Create the course again under a new name. The old one stays in the list, but it can't be opened.
+3. Reuse the old course's files. Click the workspace path at the top to find its folder:
+   - **Classes:** *Import manifest*, from `manifests`.
+   - **Keys:** *Import key*, and pick the assignment's folder in `assignments`.
+   - **Student PDFs:** *Upload student submissions*, and pick the class's folder inside the assignment.
+
+Nothing in the old course is changed. Its grades are still in its `gradebook.csv`, which opens in Excel or Google Sheets.
 
 ## Install
 
