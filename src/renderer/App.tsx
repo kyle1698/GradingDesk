@@ -534,7 +534,7 @@ export default function App() {
     const s = byId.get(id)!; if (!assignment) return null;
     if (!s.segment?.present) return <span className="badge">N/A</span>;
     const n = gradedQuestions(s.segment, questions), finished = questions.length > 0 && n === questions.length;
-    return <>{isMissing(s.segment) && !s.segment.late && <span className="badge warn">Missing</span>}{s.segment.late && <span className="badge warn" title={isMissing(s.segment) ? 'Not turned in yet' : 'Turned in late'}>{isMissing(s.segment) ? 'Late, not in' : 'Late'}</span>}{!!s.segment?.recheck.length && <span className="badge warn" title={s.segment.recheck.join(', ')}>Recheck</span>}
+    return <>{isMissing(s.segment) && !s.segment.late && <span className="badge missing">Missing</span>}{s.segment.late && <span className="badge warn" title={isMissing(s.segment) ? 'Not turned in yet' : 'Turned in late'}>{isMissing(s.segment) ? 'Late, not in' : 'Late'}</span>}{!!s.segment?.recheck.length && <span className="badge warn" title={s.segment.recheck.join(', ')}>Recheck</span>}
       {(s.file || n > 0) && questions.length > 0 && <span className={`badge ${finished && !s.segment?.recheck.length ? 'done' : ''}`}>{finished ? `${pointsEarned(s.segment!, questions)}/${totalMax} points` : `${n}/${questions.length} graded`}</span>}</>;
   };
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
