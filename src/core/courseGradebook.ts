@@ -86,10 +86,6 @@ function readHeader(header: string[]): { order: string[]; defs: Defs } {
   for (const a of order) defs[a].questions = inOrder(defs[a].questions);
   return { order, defs };
 }
-// Made by 0.2 or earlier, which had max points in key.json and no _submitted column.
-export function isOldGradebook(text: string): boolean {
-  const header = parseCsv(text)[0] ?? []; return header.some(h => h.endsWith('_stale')) && !header.some(h => h.endsWith('_submitted'));
-}
 // The questions come back without boxes; the caller adds those from key.json.
 export function parseCourseGradebook(text: string): CourseBook {
   const parsed = parseCsv(text); assert(parsed.length > 0, 'the gradebook is empty.');

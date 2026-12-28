@@ -55,10 +55,9 @@ export function validateRules(doc: unknown): GradebookRules {
   return d;
 }
 
-// The release needed to open a course, or null if this one can.
-export function needsRelease(doc: unknown): string | null {
-  let version = (doc as { version?: unknown } | null)?.version; if (version === undefined || version === 1) version = '0.3.0'; // test courses from just before 0.3.0
-  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid gradebook rules: version ${JSON.stringify(version)}.`);
+// The release needed to open a course with this version, or null if this one can.
+export function needsRelease(version: string): string | null {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid gradebook rules: version ${JSON.stringify(version)}.`);
   return version.localeCompare(FORMAT_VERSION, 'en', { numeric: true }) > 0 ? version : null;
 }
 export function rulesFromFile(doc: unknown): GradebookRules { const { version: _, ...rules } = validateRules(doc) as GradebookRules & { version?: number }; return rules; }
@@ -85,8 +84,8 @@ export function setChoice(f: GradebookRules, student_id: string, assignment: str
   return { ...f, students: { ...f.students, [student_id]: { ...f.students?.[student_id], [assignment]: choice } } };
 }
 // The choices that match, and the rules without them.
-export function pickChoices(f: GradebookRules | null, matches: (student_id: string, assignment: string) => boolean): Choices {
-  return Object.fromEntries(Object.entries(f?.students ?? {}).map(([id, all]) => [id, Object.fromEntries(Object.entries(all).filter(([a]) => matches(id, a)))]).filter(([, all]) => Object.keys(all).length));
+export function pickChoices(f: GradebookRules, matches: (student_id: string, assignment: string) => boolean): Choices {
+  return Object.fromEntries(Object.entries(f.students ?? {}).map(([id, all]) => [id, Object.fromEntries(Object.entries(all).filter(([a]) => matches(id, a)))]).filter(([, all]) => Object.keys(all).length));
 }
 export function withoutChoices(f: GradebookRules, matches: (student_id: string, assignment: string) => boolean): GradebookRules {
   const { students: _, ...rest } = f, students = pickChoices(f, (id, a) => !matches(id, a)); return Object.keys(students).length ? { ...rest, students } : rest;

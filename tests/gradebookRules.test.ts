@@ -54,6 +54,5 @@ it('checks drop lowest and the late penalty', () => {
 });
 it('the file says which format it is, and a newer one is recognized', () => {
   const file = JSON.parse(JSON.stringify(rulesToFile(weighted))); expect(Object.keys(file)[0]).toBe('version'); expect(file.version).toBe(FORMAT_VERSION); expect(rulesFromFile(file)).toEqual(weighted);
-  expect([file, weighted, { version: 1 }, { version: '0.2.9' }].map(needsRelease)).toEqual([null, null, null, null]); expect(['0.3.1', '0.10.0', '1.0.0'].map(version => needsRelease({ version, other: 'shape' }))).toEqual(['0.3.1', '0.10.0', '1.0.0']);
-  for (const version of [2, '2', '0.3', '', null]) expect(() => needsRelease({ version })).toThrow(/version/);
+  expect([FORMAT_VERSION, '0.2.9'].map(needsRelease)).toEqual([null, null]); expect(['0.3.1', '0.10.0', '1.0.0'].map(needsRelease)).toEqual(['0.3.1', '0.10.0', '1.0.0']); for (const bad of ['2', '0.3', '']) expect(() => needsRelease(bad)).toThrow(/version/);
 });

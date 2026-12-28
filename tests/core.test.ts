@@ -46,7 +46,7 @@ describe('workspace', () => {
   it('recents dedupe, cap 5, prune missing', () => { expect(updateRecents(['a','b'], 'A')).toEqual(['A','b']); expect(updateRecents(['1','2','3','4','5'], '6')).toHaveLength(5); expect(pruneRecents(['a','b'], p => p === 'a')).toEqual(['a']); });
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, gradedQuestions, isOldGradebook, markSubmitted, setLate, setMissingLate, flagGraded, confirmAllRechecks, syncClass } from '../src/core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, gradedQuestions, markSubmitted, setLate, setMissingLate, flagGraded, confirmAllRechecks, syncClass } from '../src/core/courseGradebook';
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key);
@@ -161,10 +161,6 @@ describe('courseGradebook', () => {
     expect(max()).toBe('hw1_total'); recomputeAssignment(b, 'hw1', qs, key); expect(max()).toBe('hw1_total_20pts');
     upsertGrade(b, 'A', '1', 'hw1', { q1: '5', q2: '5' }, qs, key); expect(cell('hw1_percent')).toBe('50');
     recomputeAssignment(b, 'hw1', qs, { maxPoints: { q1: 5, q2: 7.5 } }); expect([max(), cell('hw1_percent')]).toEqual(['hw1_total_12.5pts', '80']);
-  });
-  it('recognizes a gradebook from 0.2 or earlier', () => {
-    expect(isOldGradebook('class,student_id,name,q_hw1_q1,hw1_total,hw1_max,hw1_percent,hw1_stale\nA,1,Ann,5,5,10,50,\n')).toBe(true); expect(isOldGradebook('class,student_id,name\n')).toBe(false); expect(isOldGradebook('')).toBe(false);
-    const b = emptyBook(); addAssignment(b, 'hw1', qs, key); expect(isOldGradebook(serializeCourseGradebook(b))).toBe(false);
   });
   it('rename keeps grades and matches the renamed folder', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key); addAssignment(b, 'hw2', qs, key); linkClass(b, 'hw1', 'A', [{ student_id: '1', name: 'A' }]);

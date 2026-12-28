@@ -12,7 +12,7 @@ function course(work: Record<string, { max: number; score?: number; section: str
     const key = { maxPoints: { q1: w.max } }; addAssignment(book, name, [q('q1')], key); linkClass(book, name, 'a1', kids); format.assignments[name] = { section: w.section };
     if (w.score !== undefined) upsertGrade(book, 'a1', '01', name, { q1: String(w.score) }, [q('q1')], key);
   }
-  return { book, format, view: (f: GradebookRules | null = format, handedIn = (_c: string, id: string, a: string) => id === '01' && work[a].score !== undefined) => buildGradebook(markSubmitted(book, handedIn), f, [{ name: 'a1', entries: kids }]) };
+  return { book, format, view: (f: GradebookRules = format, handedIn = (_c: string, id: string, a: string) => id === '01' && work[a].score !== undefined) => buildGradebook(markSubmitted(book, handedIn), f, [{ name: 'a1', entries: kids }]) };
 }
 const HW_TESTS: [string, number, Combine][] = [['Homework', 40, 'percentages'], ['Tests', 60, 'percentages']];
 
@@ -47,11 +47,11 @@ describe('final grades', () => {
   });
   it('groups assignments by section, in the order of the sections', () => {
     const c = course({ a: { max: 10, section: 'Tests' }, hw10: { max: 10, section: 'Homework' }, hw2: { max: 10, section: 'Homework' } }, HW_TESTS); expect(c.view().assignments.map(a => a.name)).toEqual(['hw2', 'hw10', 'a']);
-    const { a: _, ...rest } = c.format.assignments; expect(c.view({ ...c.format, assignments: { hw10: rest.hw10 } }).assignments.map(a => a.name)).toEqual(['hw10', 'a', 'hw2']); expect(c.view(null).sections).toEqual([]);
+    const { a: _, ...rest } = c.format.assignments; expect(c.view({ ...c.format, assignments: { hw10: rest.hw10 } }).assignments.map(a => a.name)).toEqual(['hw10', 'a', 'hw2']);
   });
   it('says why there is no final grade, and keeps showing scores', () => {
     const c = course({ hw1: { max: 10, score: 8, section: 'Homework' } }, HW_TESTS);
-    expect(c.view(null)).toMatchObject({ problem: 'Choose how final grades are worked out.' }); const v = c.view({ ...c.format, assignments: {} }); expect(v.problem).toBe('Pick a section for hw1.'); expect(v.students[0].final).toBeNull(); expect(v.students[0].scores.hw1.earned).toBe(8);
+    const v = c.view({ ...c.format, assignments: {} }); expect(v.problem).toBe('Pick a section for hw1.'); expect(v.students[0].final).toBeNull(); expect(v.students[0].scores.hw1.earned).toBe(8);
   });
   it('counts students who have grades but left the class list', () => {
     const c = course({ hw1: { max: 10, score: 8, section: 'Homework' } }, HW_TESTS); const v = buildGradebook(c.book, c.format, [{ name: 'a1', entries: [kids[1], { student_id: '09', name: 'new' }] }]);

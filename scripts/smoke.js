@@ -59,8 +59,8 @@ async function run(w) {
     const [entry] = await api('trash:list'); await api('trash:restore', entry); const { students } = await api('gradebook:read', 'Math 101'); assert.equal(students[0].final, 75); assert.equal(students[1].scores['HW 1'].dropped, 'teacher');
   });
   await step('a course from an older version says so', async () => {
-    const old = path.join(home, 'GradingDesk', 'Old'); fs.mkdirSync(path.join(old, 'assignments'), { recursive: true }); fs.writeFileSync(path.join(old, 'grade_format.json'), '{}'); fs.writeFileSync(path.join(old, 'gradebook.csv'), 'class,student_id,name\n');
-    for (const channel of ['course:rules', 'gradebook:refresh', 'gradebook:read']) assert.match((await call(channel, 'Old')).error, /older version of GradingDesk/); await api('course:delete', 'Old');
+    const old = path.join(home, 'GradingDesk', 'Old'); fs.mkdirSync(path.join(old, 'assignments'), { recursive: true }); fs.writeFileSync(path.join(old, 'gradebook.csv'), 'class,student_id,name\n');
+    for (const channel of ['course:rules', 'gradebook:refresh', 'gradebook:read']) assert.match((await call(channel, 'Old')).error, /from before GradingDesk 0\.3\.0/); await api('course:delete', 'Old');
   });
   await step('a course from a newer version is refused, unchanged', async () => {
     const file = at('gradebook_rules.json'), rules = fs.readFileSync(file, 'utf8'), before = grades(); assert.equal(JSON.parse(rules).version, '0.3.0'); fs.writeFileSync(file, JSON.stringify({ version: '9.0.0', new: 'shape' }));

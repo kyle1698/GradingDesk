@@ -34,15 +34,15 @@ export function finalPercent(sections: SectionGrade[]): number | null {
 // A final made only of missing work isn't curved: a class that hasn't handed anything in would jump from 0% to 100%.
 export const hasGradedWork = (s: StudentGrades): boolean => s.uncurved !== null && Object.values(s.scores).some(x => x.counts && (x.status === 'Graded' || !!x.choice));
 
-export function buildGradebook(book: CourseBook, format: GradebookRules | null, classes: { name: string; entries: ManifestEntry[] }[]): GradebookView {
-  const sections = format?.sections ?? [];
+export function buildGradebook(book: CourseBook, format: GradebookRules, classes: { name: string; entries: ManifestEntry[] }[]): GradebookView {
+  const { sections } = format;
   const assignments: AssignmentInfo[] = sortAssignments(book.order, format, 'section').map(name => {
-    const { questions, key } = book.defs[name], rule = format?.assignments[name];
+    const { questions, key } = book.defs[name], rule = format.assignments[name];
     const finished = questions.length > 0 && !questionsWithoutPoints(questions, key.maxPoints).length;
     return { name, section: rule?.section ?? null, missingAs: rule?.missingAs ?? null, latePenalty: rule?.latePenalty ?? null, curve: rule?.curve ?? null, questions: questions.map(q => ({ id: q.id, max: key.maxPoints[q.id] ?? null })), max: finished ? Math.round(questions.reduce((s, q) => s + key.maxPoints[q.id], 0) * 100) / 100 : null };
   });
   const homeless = assignments.filter(a => !a.section).map(a => a.name);
-  const problem = !format ? 'Choose how final grades are worked out.' : homeless.length ? `Pick a section for ${homeless.join(', ')}.` : null;
+  const problem = homeless.length ? `Pick a section for ${homeless.join(', ')}.` : null;
 
   const rows = new Map(book.rows.map(r => [JSON.stringify([r.class, r.student_id]), r]));
   const students = classes.flatMap(c => c.entries.map((e): StudentGrades => {
@@ -52,7 +52,7 @@ export function buildGradebook(book: CourseBook, format: GradebookRules | null, 
       const done = gradedQuestions(seg, questions), earned = seg?.present ? pointsEarned(seg, questions) : 0, recheck = seg?.recheck ?? [];
       const status: Status = done ? (recheck.length ? 'Recheck' : a.max !== null && done === questions.length ? 'Graded' : 'Partly graded') : !seg?.present ? 'N/A' : seg.submitted ? 'Not graded' : 'Missing';
       const counts = a.max === null ? null : status === 'Graded' ? { earned, max: a.max } : status === 'Missing' && a.missingAs !== null ? { earned: a.max * a.missingAs / 100, max: a.max } : null;
-      return [a.name, { status, points: seg?.points ?? {}, recheck, done, earned, curved: null, late: !!seg?.late, submitted: !!seg?.submitted, choice: status === 'N/A' ? null : format?.students?.[e.student_id]?.[a.name] ?? null, worked: null, percent: null, dropped: null, counts }];
+      return [a.name, { status, points: seg?.points ?? {}, recheck, done, earned, curved: null, late: !!seg?.late, submitted: !!seg?.submitted, choice: status === 'N/A' ? null : format.students?.[e.student_id]?.[a.name] ?? null, worked: null, percent: null, dropped: null, counts }];
     }));
     return { className: c.name, student_id: e.student_id, name: e.name, scores, sections: [], uncurved: null, final: null };
   }));
@@ -80,7 +80,7 @@ export function buildGradebook(book: CourseBook, format: GradebookRules | null, 
     s.sections = sections.map(x => ({ name: x.name, weight: x.weight, percent: sectionPercent(x, assignments.filter(a => a.section === x.name).map(a => s.scores[a.name].counts).filter(c => c !== null)) }));
     s.uncurved = s.final = finalPercent(s.sections);
   }
-  const finalCurve = format?.finalCurve ?? null;
+  const finalCurve = format.finalCurve ?? null;
   if (finalCurve) {
     const graded = students.filter(hasGradedWork), curved = curveScores(graded.map(s => ({ className: s.className, percent: s.uncurved! })), finalCurve);
     graded.forEach((s, i) => { s.final = curved[i]; });

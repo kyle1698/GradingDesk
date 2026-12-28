@@ -1,5 +1,5 @@
 // Curves: a rule that raises percentages in the gradebook view, for one assignment or for the whole course's final grades.
-// Always covers every class. Saved in grade_format.json as the rule, not its result, so it follows the scores as they change. Never lowers a grade.
+// Always covers every class. Saved in gradebook_rules.json as the rule, not its result, so it follows the scores as they change. Never lowers a grade.
 // topAdd: add the same to everyone until the highest score is 100%. top: multiply instead. average: add the same to everyone until the average is `amount`.
 export type CurveKind = 'topAdd' | 'top' | 'average';
 export interface Curve {
