@@ -664,7 +664,8 @@ export default function App() {
         onSelect={a => change(() => showAssignment(a))}
         onNew={() => setCreating('assignment')} menuItem={inSections ? { label: 'Change section', onClick: setMoving } : undefined}
         headExtra={inSections && <select className="sort" aria-label="Sort assignments" value={sortBy} onChange={e => { const by = e.target.value as typeof sortBy; setSortBy(by); localStorage.setItem('assignmentSort', by); }}><option value="name">A–Z</option><option value="section">Section</option></select>}
-        extra={assignment && classes.length > 0 && (classes.every(c => linkedNames.has(c)) ? <button onClick={() => unlink(linked.map(l => l.name))}>Unlink all classes</button> : <button onClick={() => link(classes.filter(c => !linkedNames.has(c)))}>Link all classes</button>)}
+        extra={assignment && <>{classes.length > 0 && (classes.every(c => linkedNames.has(c)) ? <button onClick={() => unlink(linked.map(l => l.name))}>Unlink all classes</button> : <button onClick={() => link(classes.filter(c => !linkedNames.has(c)))}>Link all classes</button>)}
+          <button onClick={uploadSubmissions} disabled={!canUpload} title={linked.length ? `PDFs for ${assignment}, named with the student ID` : 'Link a class first'}>Upload student submissions</button></>}
         onDelete={n => { if (confirm(`Move assignment ${n} and its grades to the trash?`)) void change(async () => { await invoke('assignment:delete', course, n); await loadCourse(course); if (n === assignment) await showAssignment(''); }); }}
         onRename={(from, to) => change(async () => { await invoke('assignment:rename', course, from, to); await loadCourse(course); if (from === assignment) await showAssignment(to); })} />
       <div className="col-handle" onMouseDown={dragColumn(2)} />
@@ -690,7 +691,6 @@ export default function App() {
       <div className="bar-group">
         <div className="bar-row"><h4>Grading</h4><span>{opening || gradeStatus}</span>{!grading && !opening && savedNote}{whyNot && <span className="needs-note">{keyProblem ? 'The key has to be valid first.' : classProblem}</span>}{aligning && <span className="badge">{aligning}</span>}</div>
         <div className="bar-row">
-          <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button>
           <button title="Only questions without points yet" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'ungraded' }))} disabled={!!keyProblem || uploading || !linked.length}>Grade remaining</button>
           <button title="Every question of every student, including those already graded" onClick={() => change(() => gradeAll(gradeOrder))} disabled={!!keyProblem || uploading || !linked.length}>Grade all</button>
           {toRecheck.length > 0 && <button title="Only questions that changed after they were graded" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'recheck' }))} disabled={!!keyProblem || uploading}>Recheck ({toRecheck.length})</button>}
