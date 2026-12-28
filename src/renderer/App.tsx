@@ -34,6 +34,7 @@ import './styles.css';
 type Student = ManifestEntry & { file?: string; segment?: Segment };
 type Views = { studentViews: View[]; keyViews: View[]; notice: string };
 type Queue = { classes: string[]; only: 'ungraded' | 'recheck' };
+const SAVED_FOR = 6000; // how long the note about a save stays, in ms; it fades during the last second
 type LastPlace = { workspace: string; view: 'grading' | 'gradebook'; course: string; className: string; assignment: string; place: Place; student: { id: string; question?: string } | null };
 type Stop = { view: 'grading' | 'gradebook'; course: string; place: Place; score?: OpenScore };
 type Target = { className: string; id: string };
@@ -77,7 +78,7 @@ export default function App() {
   const [questions, setQuestions] = useState<Question[]>([]); const [key, setKey] = useState<KeyDoc>({ maxPoints: {} });
   const [hasKeyPdf, setHasKeyPdf] = useState(false); const [keyImgs, setKeyImgs] = useState<string[]>([]); const [keyPages, setKeyPages] = useState(0); const [keyVersion, setKeyVersion] = useState(0); const [keyOpen, setKeyOpen] = useState(true); const [keySaves, setKeySaves] = useState(0);
   const [saveState, setSaveState] = useState(''); const [held, setHeldState] = useState<KeySave | null>(null); const heldRef = useRef<KeySave | null>(null);
-  const [students, setStudents] = useState<Student[]>([]); const [grading, setGrading] = useState<Grading | null>(null); const [gradeStatus, setGradeStatus] = useState(''); const [lastSave, setLastSave] = useState(''); const [uploading, setUploading] = useState(false);
+  const [students, setStudents] = useState<Student[]>([]); const [grading, setGrading] = useState<Grading | null>(null); const [gradeStatus, setGradeStatus] = useState(''); const [lastSave, setLastSave] = useState<{ text: string } | null>(null); const [uploading, setUploading] = useState(false);
   const [issues, setIssues] = useState<string[]>([]); const [shared, setShared] = useState<{ classes: string[]; ids: string[] }[]>([]);
   const { layout, navRef, colRef, reset: resetLayout, dragHeight, dragColumn } = useLayout();
   const [pdfs] = useState(() => new PdfCache(p => invoke('pdf:read', ...p)));
@@ -144,7 +145,7 @@ export default function App() {
   };
   const loadAssignment = async (c: string, a: string) => {
     const id = ++assignmentLoad.current;
-    closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); stopDrawing(); setBadPoints({}); setSaveState(''); setGradeStatus(''); setLastSave('');
+    closeGrading(); pdfs.drop(); aligner.clear(); setHeld(null); stopDrawing(); setBadPoints({}); setSaveState(''); setGradeStatus(''); setLastSave(null);
     keyPast.current = []; keyFuture.current = [];
     setQuestions([]); setKey({ maxPoints: {} }); setHasKeyPdf(false); setKeyImgs([]); setKeyPages(0); setLinked([]);
     if (!c || !a) return;
@@ -184,6 +185,9 @@ export default function App() {
   const unsaved = grading ? [...editedIds(questions, grading.savedPoints, grading.points), ...(grading.strokes !== grading.savedStrokes ? ['pen marks'] : [])] : []; // what the open student would lose
   const gradingName = grading ? `${grading.student.student_id} ${grading.student.name}`.trim() : '';
   useEffect(() => { void attempt(() => invoke('unsaved:set', unsaved.length ? { student: gradingName, what: unsaved.join(', ') } : null)); }, [gradingName, unsaved.join()]);
+  const savedAt = useRef(0); // counts saves, so each one restarts the fade. lastSave is an object so that the same text twice counts as new
+  useEffect(() => { if (!lastSave) return; const t = setTimeout(() => setLastSave(null), SAVED_FOR); return () => clearTimeout(t); }, [lastSave]);
+  const savedNote = lastSave && <span key={savedAt.current} className="saved" role="status" style={{ animationDelay: `${SAVED_FOR - 1000}ms` }}>{lastSave.text}</span>;
   const okToLeave = async () => {
     await flushSave();
     if (unsaved.length) {
@@ -205,7 +209,7 @@ export default function App() {
     setAssignment(a); setStudents([]); clearBulk();
     await Promise.all([loadAssignment(course, a), loadClass(course, a, className)]);
   };
-  const showClass = async (cl: string) => { setClassName(cl); setStudents([]); setGradeStatus(''); setLastSave(''); await loadClass(course, assignment, cl); };
+  const showClass = async (cl: string) => { setClassName(cl); setStudents([]); setGradeStatus(''); setLastSave(null); await loadClass(course, assignment, cl); };
   const switchWorkspace = (channel: string, ...args: string[]) => change(async () => {
     if (await invoke(channel, ...args)) await showWorkspace(); // null: picker cancelled
   });
@@ -465,7 +469,7 @@ export default function App() {
     const recheck = grading.recheck.filter(id => id !== confirmed);
     await invoke('grade:save', course, assignment, grading.className, student.student_id, points, strokes, confirmed);
     setGrading(g => g && { ...g, savedPoints: points, savedStrokes: strokes, recheck });
-    setGradeStatus(''); setLastSave(wrote.length ? `Saved ${gradingName}: ${wrote.join(', ')}` : `Nothing new to save for ${gradingName}`);
+    setGradeStatus(''); savedAt.current++; setLastSave({ text: wrote.length ? `Saved ${gradingName}: ${wrote.join(', ')}` : `Nothing new to save for ${gradingName}` });
     (await loadCounts(course, assignment)).show(); await refreshMarked(grading.className);
     if (className) await loadClass(course, assignment, className);
     return recheck;
@@ -670,7 +674,7 @@ export default function App() {
           <button disabled={!hasKeyPdf || !keyDone} onClick={exportKey}>Export key</button></div>
       </div>
       <div className="bar-group">
-        <div className="bar-row"><h4>Grading</h4><span>{opening || gradeStatus}</span>{!grading && !opening && lastSave && <span className="saved">{lastSave}</span>}{whyNot && <span className="needs-note">{keyProblem ? 'The key has to be valid first.' : classProblem}</span>}{aligning && <span className="badge">{aligning}</span>}</div>
+        <div className="bar-row"><h4>Grading</h4><span>{opening || gradeStatus}</span>{!grading && !opening && savedNote}{whyNot && <span className="needs-note">{keyProblem ? 'The key has to be valid first.' : classProblem}</span>}{aligning && <span className="badge">{aligning}</span>}</div>
         <div className="bar-row">
           <button onClick={uploadSubmissions} disabled={!canUpload}>Upload student submissions</button>
           <button title="Only questions without points yet" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'ungraded' }))} disabled={!!keyProblem || uploading || !linked.length}>Grade remaining</button>
@@ -686,7 +690,7 @@ export default function App() {
       {grading && q && <section className="grading" ref={gradingRef}>
         <div className="grade-top">
           <div className="grade-title"><h3>{grading.recheck.includes(q.id) ? 'Rechecking' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
-            {unsaved.length > 0 && <span className="badge not-ready" title="Not in the gradebook yet">Not saved: {unsaved.join(', ')}</span>}
+            {unsaved.length > 0 ? <span className="badge not-ready" title="Not in the gradebook yet">Not saved: {unsaved.join(', ')}</span> : <span className="badge done" title="Everything here is in the gradebook">Saved</span>}
             {grading.recheck.length > 0 && <span className="badge warn">To recheck: {grading.recheck.join(', ')}</span>}
             <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title={`${MOD}Z, or ${MAC ? '⇧⌘' : 'Ctrl+Shift+'}Z to redo`} disabled={!grading.undo.length} onClick={undoStroke}>Undo</button>
               <button type="button" className={linkMoves ? 'on' : ''} aria-pressed={linkMoves} title="Move and zoom the student's page and the key together" onClick={() => { setLinkMoves(!linkMoves); localStorage.setItem('linkMoves', linkMoves ? 'no' : 'yes'); }}>Link movement</button>
@@ -696,7 +700,7 @@ export default function App() {
             <button type="submit" className="primary" title="Save everything changed for this student, then go to the next question that needs grading (Enter)">Save &amp; next</button>
             <button type="button" title={`Save and stay here (${MOD}S)`} disabled={!unsaved.length} onClick={saveGrades}>Save</button>
             <button type="button" disabled={grading.qIndex === 0} onClick={() => showQuestion(grading, grading.qIndex - 1)}>Previous</button><button type="button" disabled={grading.qIndex === questions.length - 1} onClick={() => showQuestion(grading, grading.qIndex + 1)}>Next</button>
-            <button type="button" onClick={() => change(async () => {})}>Close</button>{lastSave && <span className="saved" role="status">{lastSave}</span>}
+            <button type="button" onClick={() => change(async () => {})}>Close</button>{savedNote}
           </form>
           {grading.notice && <p className="notice">{grading.notice}</p>}
         </div>
