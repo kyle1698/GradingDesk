@@ -46,7 +46,7 @@ describe('workspace', () => {
   it('recents dedupe, cap 5, prune missing', () => { expect(updateRecents(['a','b'], 'A')).toEqual(['A','b']); expect(updateRecents(['1','2','3','4','5'], '6')).toHaveLength(5); expect(pruneRecents(['a','b'], p => p === 'a')).toEqual(['a']); });
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, gradedQuestions, markSubmitted, setLate, setMissingLate, flagGraded, confirmAllRechecks, syncClass } from '../src/core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, gradedQuestions, markSubmitted, setLate, markMissingLate, clearLate, flagGraded, confirmAllRechecks, syncClass } from '../src/core/courseGradebook';
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key);
@@ -121,9 +121,9 @@ describe('courseGradebook', () => {
     let b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2', '3'].map(student_id => ({ student_id, name: 'x' }))); b.rows.push({ class: 'A', student_id: '4', name: 'x', orphaned: false, segments: {} }, { class: 'A', student_id: '5', name: 'x', orphaned: true, segments: { hw1: structuredClone(b.rows[0].segments.hw1) } });
     const pdfs = new Set(['2']), cells = () => { b = parseCourseGradebook(serializeCourseGradebook(markSubmitted(b, (_, id) => pdfs.has(id)))); b.rows[4].orphaned = true; return parseCsv(serializeCourseGradebook(b)).slice(1).map(r => r.slice(7, 9).join()); };
     upsertGrade(b, 'A', '3', 'hw1', { q1: '5' }, qs, key); expect(cells()).toEqual(['no,', 'yes,', 'yes,', 'N/A,', 'no,']); // 3: points without a PDF
-    expect(setMissingLate(b, 'hw1', true)).toBe(1); expect(cells()).toEqual(['no,yes', 'yes,', 'yes,', 'N/A,', 'no,']); // 5 left the class
-    pdfs.add('1'); expect(cells()[0]).toBe('yes,yes'); expect(setMissingLate(b, 'hw1', false)).toBe(0); expect(cells()[0]).toBe('yes,yes'); // turned in late, so undoing doesn't touch it
-    setLate(b, 'hw1', 'A', '1', false); setLate(b, 'hw1', 'A', '2', true); expect(cells().slice(0, 2)).toEqual(['yes,', 'yes,yes']);
+    markMissingLate(b, 'hw1'); expect(cells()).toEqual(['no,yes', 'yes,', 'yes,', 'N/A,', 'no,']); // 5 left the class
+    pdfs.add('1'); expect(cells()[0]).toBe('yes,yes'); // still late once it's in
+    setLate(b, 'hw1', 'A', '1', false); setLate(b, 'hw1', 'A', '2', true); expect(cells().slice(0, 2)).toEqual(['yes,', 'yes,yes']); markMissingLate(b, 'hw1'); clearLate(b, 'hw1'); expect(b.rows.some(r => r.segments.hw1?.late)).toBe(false); // however it was set
     expect(() => setLate(b, 'hw1', 'A', '4', true)).toThrow(/wasn't given/); expect(() => upsertGrade(b, 'A', '4', 'hw1', { q1: '1' }, qs, key)).toThrow(/wasn't given/);
     pdfs.add('4'); expect(cells()[3]).toBe('yes,'); upsertGrade(b, 'A', '4', 'hw1', { q1: '1' }, qs, key); // turning in N/A work makes it theirs
   });

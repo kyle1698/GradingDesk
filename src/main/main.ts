@@ -7,7 +7,7 @@ import { constants, existsSync, readFileSync, renameSync, writeFileSync, promise
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, syncClass, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, isMissing, markSubmitted, setLate, setMissingLate, hasPoints, gradedQuestions, flagGraded, recheckAll, confirmAllRechecks, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, syncClass, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, isMissing, markSubmitted, setLate, markMissingLate, clearLate, hasPoints, gradedQuestions, flagGraded, recheckAll, confirmAllRechecks, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import { ALIGN_VERSION, type PageFit } from '../core/align';
 import { validateMarks, type Stroke } from '../core/marks';
@@ -298,15 +298,15 @@ handle('assignment:delete', async (course: string, assignment: string) => {
 });
 handle('assignment:linked', async (course: string, assignment: string) => {
   // gradedCount: students with any points, i.e. what unlinking would lose. done/total: students fully graded, out of those given the assignment.
-  // missing, lateNotIn: students who haven't turned it in, without and with the late flag.
+  // toMark: students who haven't turned it in and aren't marked late.
   const book = await loadBook(course); const questions = book.defs[assignment]?.questions ?? []; const out = [];
   for (const name of (await listDirs(assignmentDir(course, assignment))).sort()) {
     if (!existsSync(manifestFile(course, name))) continue;
     const { entries } = await readManifest(course, name);
     const segs = new Map(book.rows.filter(r => r.class === name).map(r => [r.student_id, r.segments[assignment]]));
-    const given = entries.filter(e => segs.get(e.student_id)?.present), missing = given.map(e => segs.get(e.student_id)).filter(isMissing);
+    const given = entries.filter(e => segs.get(e.student_id)?.present), theirs = given.map(e => segs.get(e.student_id)!);
     const done = questions.length ? given.filter(e => !segs.get(e.student_id)?.recheck.length && gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
-    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length, missing: missing.filter(s => !s!.late).length, lateNotIn: missing.filter(s => s!.late).length, recheck: [...segs.values()].filter(s => s?.recheck.length).map(s => s.recheck) });
+    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length, toMark: theirs.filter(s => isMissing(s) && !s.late).length, late: theirs.filter(s => s.late).length, recheck: [...segs.values()].filter(s => s?.recheck.length).map(s => s.recheck) });
   }
   return out;
 });
@@ -440,7 +440,8 @@ handle('score:set', async (course: string, assignment: string, className: string
   if (newRules) await saveRules(course, newRules);
 });
 handle('late:set', async (course: string, assignment: string, className: string, student_id: string, late: boolean) => saveBook(course, setLate(await loadBook(course), assignment, className, student_id, late)));
-handle('late:missing', async (course: string, assignment: string, late: boolean) => { const book = await loadBook(course), n = setMissingLate(book, assignment, late); await saveBook(course, book); return n; });
+handle('late:mark-missing', async (course: string, assignment: string) => { const book = await loadBook(course); markMissingLate(book, assignment); await saveBook(course, book); });
+handle('late:clear', async (course: string, assignment: string) => { const book = await loadBook(course); clearLate(book, assignment); await saveBook(course, book); });
 handle('grade:list', async (course: string, assignment: string, className: string) => {
   const out: Record<string, Segment> = {};
   for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];

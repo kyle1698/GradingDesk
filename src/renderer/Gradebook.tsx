@@ -97,11 +97,11 @@ function ScoreCell({ score, a, onClick, onEdit }: { score: Score; a: AssignmentI
   if (score.status === 'N/A') return <span className="muted">N/A</span>;
   const raw = score.status === 'Graded' ? percentOf(score.earned, a.max!) : null, shown = score.curved ?? raw, differs = (p: number | null) => p !== null && (shown === null || num(p) !== num(shown));
   const replaced = !!score.dropped || !!score.choice;
-  const main = score.status === 'Missing' ? <span className={score.late ? 'warn' : 'missing'}>{score.late ? 'Late, not turned in' : 'Missing'}</span>
+  const main = score.status === 'Missing' ? <span className="missing">Missing</span>
     : score.status === 'Graded' ? <button className="link" onClick={onClick}>{num(score.earned)}/{num(a.max!)} {raw !== null && <small>{pct(raw)}{score.curved !== null && num(score.curved) !== num(raw) && `, curved ${pct(score.curved)}`}</small>}</button>
     : <button className={`link ${score.status === 'Recheck' ? 'warn' : 'muted'}`} title="Not counted until it's finished" onClick={onClick}>{score.status === 'Partly graded' ? `${score.done}/${a.questions.length} graded` : score.status}</button>;
   return <div className="score"><div>{replaced ? <s>{main}</s> : main}
-    {score.late && score.submitted && <> <span className="badge warn">Late</span></>}{score.choice && 'grade' in score.choice && <> <span className="badge edited" title="Set by hand">Edited</span></>}
+    {score.late && <> <span className="badge warn">Late</span></>}{score.choice && 'grade' in score.choice && <> <span className="badge edited" title="Set by hand">Edited</span></>}
     {score.dropped && <> <span className="badge" title={score.dropped === 'lowest' ? `One of the lowest in ${a.section}, so it's left out` : 'Dropped by hand'}>{score.dropped === 'lowest' ? 'Lowest, dropped' : 'Dropped'}</span></>}
     {!score.dropped && score.counts && differs(score.percent) && <small className="counts">counts as {pct(score.percent)}</small>}</div>
     <button className="icon-btn" aria-label="Change how this counts" title="Late, set the grade, or drop it" onClick={onEdit}>▾</button></div>;

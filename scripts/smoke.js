@@ -50,7 +50,8 @@ async function run(w) {
   await step('late, dropped and edited grades', async () => {
     const bob = async () => (await api('gradebook:read', 'Math 101')).students[1], cells = id => grades().split(/\r?\n/).find(l => l.includes(`"${id}"`)).split(',').slice(-3).join();
     assert.match(grades(), /"q_Homework 1_q1_5pts","q_Homework 1_q2_5pts","Homework 1_total_10pts"/); assert.equal(cells('001'), '"yes","",""');
-    assert.equal(await api('late:missing', 'Math 101', 'Homework 1', true), 1); assert.equal(cells('002'), '"no","yes",""');
+    await api('late:mark-missing', 'Math 101', 'Homework 1'); assert.equal(cells('002'), '"no","yes",""'); assert.equal(cells('001'), '"yes","",""');
+    await api('late:clear', 'Math 101', 'Homework 1'); assert.equal(cells('002'), '"no","",""');
     await api('score:set', 'Math 101', 'Homework 1', 'Period 1', '002', true, { grade: 60 }); assert.equal((await bob()).final, 60);
     await api('score:set', 'Math 101', 'Homework 1', 'Period 1', '002', false, { dropped: true }); assert.equal((await bob()).final, null); assert.equal(cells('002'), '"no","",""');
   });

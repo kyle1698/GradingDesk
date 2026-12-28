@@ -137,11 +137,15 @@ export function setLate(book: CourseBook, assignment: string, className: string,
   const seg = findRow(book, className, student_id)?.segments[assignment]; assert(seg?.present, `${student_id} wasn't given ${assignment}.`);
   seg.late = late; return book;
 }
-// Marks everyone who hasn't turned anything in, or undoes it. Work that's already in keeps its flag. Students who left the class don't count.
-export function setMissingLate(book: CourseBook, assignment: string, late: boolean): number {
+// Everyone in the class lists who hasn't turned it in.
+export function markMissingLate(book: CourseBook, assignment: string): void {
   assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
-  const rows = book.rows.filter(r => !r.orphaned && isMissing(r.segments[assignment]) && r.segments[assignment].late !== late);
-  for (const r of rows) r.segments[assignment].late = late; return rows.length;
+  for (const r of book.rows) if (!r.orphaned && isMissing(r.segments[assignment])) r.segments[assignment].late = true;
+}
+// Every late flag, however it was set and whether or not the work is in.
+export function clearLate(book: CourseBook, assignment: string): void {
+  assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
+  for (const r of book.rows) if (r.segments[assignment]) r.segments[assignment].late = false;
 }
 
 export function addAssignment(book: CourseBook, assignment: string, questions: Question[], key: KeyDoc): CourseBook {

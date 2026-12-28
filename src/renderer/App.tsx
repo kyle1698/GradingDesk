@@ -74,7 +74,7 @@ export default function App() {
   const [ws, setWs] = useState<Workspace>({ path: '', default: '', chosen: true, first: false, recents: [] }); const [askDefault, setAskDefault] = useState(false); const [recentsOpen, setRecentsOpen] = useState(false);
   const [courses, setCourses] = useState<string[]>([]); const [classes, setClasses] = useState<string[]>([]); const [assignments, setAssignments] = useState<string[]>([]);
   const [course, setCourse] = useState(''); const [className, setClassName] = useState(''); const [assignment, setAssignment] = useState('');
-  const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number; missing: number; lateNotIn: number; recheck: string[][] }[]>([]); // missing, lateNotIn: not turned in, without and with the late flag. recheck: per student who needs one, the questions
+  const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number; toMark: number; late: number; recheck: string[][] }[]>([]); // toMark: missing and not marked late. recheck: per student who needs one, the questions
   const [bulk, setBulk] = useState<Set<string>>(new Set()); const lastClassIdx = useRef(-1);
   const [questions, setQuestions] = useState<Question[]>([]); const [key, setKey] = useState<KeyDoc>({ maxPoints: {} });
   const [hasKeyPdf, setHasKeyPdf] = useState(false); const [keyImgs, setKeyImgs] = useState<string[]>([]); const [keyPages, setKeyPages] = useState(0); const [keyVersion, setKeyVersion] = useState(0); const [keyOpen, setKeyOpen] = useState(true); const [keySaves, setKeySaves] = useState(0);
@@ -448,7 +448,7 @@ export default function App() {
     if (cls === className) setMarkedCount(await invoke('marked:count', course, assignment, cls));
     note(failed);
   });
-  const toRecheck = linked.flatMap(l => l.recheck), missing = linked.reduce((s, l) => s + l.missing, 0), lateNotIn = linked.reduce((s, l) => s + l.lateNotIn, 0);
+  const toRecheck = linked.flatMap(l => l.recheck), toMark = linked.reduce((s, l) => s + l.toMark, 0), late = linked.reduce((s, l) => s + l.late, 0);
   const confirmAllRechecks = () => change(async () => {
     const ids = questions.map(q => q.id).filter(id => toRecheck.some(r => r.includes(id)));
     if (!confirm(`Keep the points as they are for all ${toRecheck.length} student(s) marked Recheck?\nQuestions: ${ids.join(', ')}`)) return;
@@ -457,10 +457,14 @@ export default function App() {
     setGradeStatus('All rechecks confirmed.');
   });
   // The teacher decides what's late, whenever they like. The flag stays when the work comes in.
-  const markLate = (late: boolean) => change(async () => {
-    const who = linked.map(l => ({ name: l.name, n: late ? l.missing : l.lateNotIn })).filter(l => l.n), n = who.reduce((s, l) => s + l.n, 0);
-    if (!confirm(`${late ? `Mark ${n} student(s) who haven't turned in ${assignment} as late?` : `Mark ${n} late student(s) as missing again?`}\n${who.map(l => `${l.name}: ${l.n}`).join('\n')}\n\n${late ? "They still count as missing until it's turned in. Then the late penalty applies." : 'Students who already turned it in late stay late.'}`)) return;
-    await invoke('late:missing', course, assignment, late); await refreshLinks();
+  const byClass = (n: (l: (typeof linked)[number]) => number) => linked.filter(n).map(l => `${l.name}: ${n(l)}`).join('\n');
+  const markMissingLate = () => change(async () => {
+    if (!confirm(`Mark ${toMark} student(s) who haven't turned in ${assignment} as late?\n${byClass(l => l.toMark)}\n\nThey still count as missing until it's turned in. Then the late penalty applies.`)) return;
+    await invoke('late:mark-missing', course, assignment); await refreshLinks();
+  });
+  const clearLate = () => change(async () => {
+    if (!confirm(`Clear the late tag from ${late} student(s) in ${assignment}?\n${byClass(l => l.late)}\n\nThis includes work that's already turned in and tags you added yourself.`)) return;
+    await invoke('late:clear', course, assignment); await refreshLinks();
   });
   const setLate = (late: boolean) => attempt(async () => {
     if (!grading) return; const { className: cls, student: { student_id } } = grading;
@@ -534,7 +538,7 @@ export default function App() {
     const s = byId.get(id)!; if (!assignment) return null;
     if (!s.segment?.present) return <span className="badge">N/A</span>;
     const n = gradedQuestions(s.segment, questions), finished = questions.length > 0 && n === questions.length;
-    return <>{isMissing(s.segment) && !s.segment.late && <span className="badge missing">Missing</span>}{s.segment.late && <span className="badge warn" title={isMissing(s.segment) ? 'Not turned in yet' : 'Turned in late'}>{isMissing(s.segment) ? 'Late, not in' : 'Late'}</span>}{!!s.segment?.recheck.length && <span className="badge warn" title={s.segment.recheck.join(', ')}>Recheck</span>}
+    return <>{isMissing(s.segment) && <span className="badge missing">Missing</span>}{s.segment.late && <span className="badge warn">Late</span>}{!!s.segment?.recheck.length && <span className="badge warn" title={s.segment.recheck.join(', ')}>Recheck</span>}
       {(s.file || n > 0) && questions.length > 0 && <span className={`badge ${finished && !s.segment?.recheck.length ? 'done' : ''}`}>{finished ? `${pointsEarned(s.segment!, questions)}/${totalMax} points` : `${n}/${questions.length} graded`}</span>}</>;
   };
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
@@ -695,8 +699,8 @@ export default function App() {
           <button title="Every question of every student, including those already graded" onClick={() => change(() => gradeAll(gradeOrder))} disabled={!!keyProblem || uploading || !linked.length}>Grade all</button>
           {toRecheck.length > 0 && <button title="Only questions that changed after they were graded" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'recheck' }))} disabled={!!keyProblem || uploading}>Recheck ({toRecheck.length})</button>}
           {toRecheck.length > 0 && <button title="Accept the points as they are, for key changes that don't affect grades" onClick={confirmAllRechecks} disabled={uploading}>Confirm all rechecks</button>}
-          {missing > 0 && <button title="Everyone who hasn't turned it in, in every linked class" onClick={() => markLate(true)} disabled={uploading}>Mark all missing as late ({missing})</button>}
-          {lateNotIn > 0 && <button title="Undo it for students who still haven't turned it in" onClick={() => markLate(false)} disabled={uploading}>Mark all late as missing ({lateNotIn})</button>}
+          {toMark > 0 && <button title="Everyone who hasn't turned it in, in every linked class" onClick={markMissingLate} disabled={uploading}>Mark all missing as late ({toMark})</button>}
+          {late > 0 && <button title="Every late tag on this assignment, in every linked class" onClick={clearLate} disabled={uploading}>Clear late tags ({late})</button>}
           {markedCount > 0 && <button onClick={openMarked}>Marked PDFs ({markedCount})</button>}</div>
       </div>
     </div>}
