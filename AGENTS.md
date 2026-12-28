@@ -89,6 +89,13 @@ The README's Roadmap lists ideas for much later. Don't build toward them unless 
 ## Releases
 
 - Raise `version` in `package.json` and `package-lock.json`, update the release notes, and title the commit `Release v<version>`. It must be the last commit in the push: that runs the **Installers** workflow instead of **CI**. Installers can also be started from GitHub's Actions tab. It tests, builds, installs and starts the app on real Windows and Mac machines, and adds the installers to a *draft* release that's made at the start; the user publishes it, as soon as one system is done if they like (`installers.yml` makes the draft, `build-installer.yml` is each system's part). Notes for testers: `.github/release-notes.md`.
+- **Release notes** (`.github/release-notes.md`) are for teachers, so keep them short (about 300 words) and in plain words. Rewrite them for each release, in the 0.3.0 format:
+  1. The one-line description and the **DISCLAIMER**, same as the README's.
+  2. *Install*: numbered steps for Windows, then Mac, and the link to the README's *Use*. If updating needs any care, its first line says so and points to *Updating*.
+  3. *New in <version>*: about four main changes, one line each. Leave out small tweaks.
+  4. *Updating*: only if there's something to do or lose, such as courses that won't open.
+  - No *Found a problem?* section until there's a real ticket system.
+  - The draft copies this file when it's made. If the notes change after that, the user has to paste them into the draft.
 - Unsigned for now. Mac builds are ad-hoc signed (`identity: '-'`) so macOS offers *Open Anyway* instead of calling the app damaged.
 - `scripts/licenses.js` runs in every build and writes `THIRD-PARTY-LICENSES.txt` (Help > *Open source licenses*) from the packages `src/` imports. It stops the build if a shipped package has no license file.
 - Installers go in `release/`. Only `pdf-lib` is a real dependency; everything the renderer uses is bundled by Vite, so it belongs in `devDependencies`.
