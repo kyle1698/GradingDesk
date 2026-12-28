@@ -1,6 +1,19 @@
-import { inOrder, validateQuestions } from './regions';
-import type { AnswerKey, KeyDoc, Question } from './types';
-// Checks the contents of key.json: question boxes plus max points. Throws on anything malformed.
+import { inOrder, isDrawn, validateQuestions } from './regions';
+import type { AnswerKey, Boxes, KeyDoc, Question } from './types';
+// A key's questions and max points live in the gradebook; an assignment's own key.json has only the boxes: { boxes: { q1: { page, region } } }.
+// An exported key has to work without a gradebook, so its key.json is { questions, maxPoints }.
+export const boxesOf = (questions: Question[]): { boxes: Boxes } => ({ boxes: Object.fromEntries(questions.filter(isDrawn).map(({ id, page, region }) => [id, { page, region }])) });
+export function validateBoxes(doc: unknown): Boxes {
+  const boxes = (doc as { boxes?: Boxes } | null)?.boxes;
+  if (!boxes || typeof boxes !== 'object' || Array.isArray(boxes) || Object.values(boxes).some(b => !b || typeof b !== 'object' || !b.region || typeof b.region !== 'object')) throw new Error('Invalid key.json: expected { boxes: { question: { page, region } } }.');
+  const errs = validateQuestions(Object.entries(boxes).map(([id, b]) => ({ id, page: b.page, region: b.region })));
+  if (errs.length) throw new Error(`Invalid key.json: ${errs.join('; ')}`);
+  return boxes;
+}
+// Questions without a box haven't been drawn yet.
+export const withBoxes = (questions: Question[], boxes: Boxes): Question[] => questions.map(({ id }) => Object.hasOwn(boxes, id) ? { id, page: boxes[id].page, region: boxes[id].region } : { id });
+
+// Checks an exported key, and what the key editor sends. Throws on anything malformed.
 export function validateAnswerKey(doc: unknown): { questions: Question[]; key: KeyDoc } {
   const d = doc as AnswerKey | null;
   if (!d || typeof d !== 'object' || !Array.isArray(d.questions) || !d.maxPoints || typeof d.maxPoints !== 'object' || Array.isArray(d.maxPoints))

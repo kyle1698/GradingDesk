@@ -1,22 +1,22 @@
 // Main process: all file access, one IPC handler per action.
-// Assumes gradebook.csv columns always match assignments/*/key.json, so anything that
-// changes one must change the other in the same handler.
+// gradebook.csv is the only record of questions, max points and scores. Every assignment in it needs its folder in
+// assignments/, so a handler that adds, renames or removes one must do both.
 import { createHash } from 'crypto';
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
 import { constants, existsSync, readFileSync, renameSync, writeFileSync, promises as fs } from 'fs';
 import path from 'path';
 import { validateName } from '../core/names';
 import { parseManifest, manifestToCsv, matchPdfs, sharedIds } from '../core/manifest';
-import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, syncClass, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, expectedHeader, hasPoints, gradedQuestions, flagGraded, recheckAll, confirmAllRechecks, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
+import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, syncClass, applyKey, pointsLost, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, isMissing, isOldGradebook, markSubmitted, setLate, setMissingLate, hasPoints, gradedQuestions, flagGraded, recheckAll, confirmAllRechecks, type CourseBook, type Defs, type Segment } from '../core/courseGradebook';
 import { trashPath, updateRecents, pruneRecents, classRenameTargets, findCollisions } from '../core/workspace';
 import { ALIGN_VERSION, type PageFit } from '../core/align';
 import { validateMarks, type Stroke } from '../core/marks';
 import { buildMarkedPdf } from './markedPdf';
-import type { AnswerKey, KeyDoc, ManifestEntry, Question } from '../core/types';
-import { validateAnswerKey } from '../core/answerKey';
+import type { AnswerKey, ManifestEntry } from '../core/types';
+import { boxesOf, validateAnswerKey, validateBoxes, withBoxes } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
-import { setCurve, validateGradeFormat, withAssignment, withoutAssignment, type GradeFormat } from '../core/gradeFormat';
+import { pickChoices, renameInRules, setChoice, setCurve, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
 import { questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
 import { isLocked, lockedMessage } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
@@ -89,38 +89,39 @@ async function setDefault(p: string) {
 }
 async function assertWritable(p: string) { try { await fs.access(p, constants.W_OK); } catch { throw new Error(`Workspace folder is not writable: ${p}`); } }
 
-async function readKey(dir: string): Promise<{ questions: Question[]; key: KeyDoc } | null> {
-  const file = path.join(dir, 'key.json');
-  const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null);
-  if (text === null) return null;
-  try { return validateAnswerKey(JSON.parse(text)); } catch (e: any) { throw new Error(`Cannot read ${file}: ${e?.message ?? e}`); }
+async function readJson(file: string): Promise<any> { // null if there's no such file
+  const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null); if (text === null) return null;
+  try { return JSON.parse(text); } catch (e: any) { throw new Error(`Cannot read ${file}: ${e?.message ?? e}`); }
 }
-const formatFile = (course: string) => path.join(courseDir(course), 'grade_format.json');
-// Null for a course made before formats existed, until the teacher sets one.
-async function readFormat(course: string): Promise<GradeFormat | null> {
-  const text = await ifMissing<string | null>(fs.readFile(formatFile(course), 'utf8'), null); if (text === null) return null;
-  try { return validateGradeFormat(JSON.parse(text)); } catch (e: any) { throw new Error(`Cannot read ${formatFile(course)}: ${e?.message ?? e}`); }
+const rulesFile = (course: string) => path.join(courseDir(course), 'gradebook_rules.json');
+const madeByOlder = (course: string) => new Error(`${course} was made with an older version of GradingDesk, so this version can't open it. Create the course again and reuse its files: they're all still in ${courseDir(course)}.`);
+// Null if the course has none yet, until the teacher sets them.
+async function readRules(course: string): Promise<GradebookRules | null> {
+  const doc = await readJson(rulesFile(course));
+  if (doc === null) { if (existsSync(path.join(courseDir(course), 'grade_format.json'))) throw madeByOlder(course); return null; }
+  try { return validateRules(doc); } catch (e: any) { throw new Error(`Cannot read ${rulesFile(course)}: ${e?.message ?? e}`); }
 }
-const saveFormat = (course: string, format: GradeFormat) => atomicWrite(formatFile(course), JSON.stringify(validateGradeFormat(format), null, 2));
-async function loadDefs(course: string): Promise<Defs> {
-  const defs: Defs = {};
-  for (const a of await listDirs(path.join(courseDir(course), 'assignments'))) defs[a] = (await readKey(assignmentDir(course, a))) ?? { questions: [], key: { maxPoints: {} } };
-  return defs;
+const saveRules = (course: string, rules: GradebookRules) => atomicWrite(rulesFile(course), JSON.stringify(validateRules(rules), null, 2));
+async function readBook(file: string): Promise<CourseBook | null> { // null if there's no such file
+  const text = await ifMissing<string | null>(fs.readFile(file, 'utf8'), null); if (text === null) return null;
+  // Never fall back to an empty book: the next save would erase every grade.
+  try { return parseCourseGradebook(text); } catch (e: any) { throw new Error(`Cannot read the gradebook ${file}: ${String(e?.message ?? e).replace(/\.?$/, '.')} No changes were made.`); }
+}
+const keyFile = (dir: string) => path.join(dir, 'key.json');
+async function addBoxes(def: Defs[string], dir: string) {
+  const doc = await readJson(keyFile(dir)); if (doc === null) return; // nothing drawn yet
+  let boxes; try { boxes = validateBoxes(doc); } catch (e: any) { throw new Error(`Cannot read ${keyFile(dir)}: ${e?.message ?? e}`); }
+  const extra = Object.keys(boxes).filter(id => !def.questions.some(q => q.id === id));
+  if (extra.length) console.warn(`${keyFile(dir)} has boxes for questions that aren't in the gradebook, which decides: ${extra.join(', ')}. They're ignored.`); // left by a save that was interrupted
+  def.questions = withBoxes(def.questions, boxes);
 }
 async function loadBook(course: string): Promise<CourseBook> {
-  const defs = await loadDefs(course);
-  const text = await ifMissing<string | null>(fs.readFile(gbFile(course), 'utf8'), null);
-  if (text === null) {
-    if (!Object.keys(defs).length) return emptyBook();
-    throw new Error(`Gradebook is missing for course '${course}': ${gbFile(course)}. No changes were made.`);
-  }
-  let book: CourseBook;
-  try { book = parseCourseGradebook(text, defs); }
-  catch (e: any) {
-    // Never fall back to an empty book: the next save would erase every grade.
-    const actual = text.split(/\r?\n/, 1)[0] ?? '';
-    throw new Error(`Gradebook for course '${course}' at ${gbFile(course)} does not match the assignments on disk (${Object.keys(defs).join(', ') || 'none'}): ${e?.message ?? e}. Expected header: ${expectedHeader(defs).join(',')}. Actual first line: ${actual}. No changes were made.`);
-  }
+  const folders = await listDirs(path.join(courseDir(course), 'assignments')), text = await ifMissing(fs.readFile(gbFile(course), 'utf8'), '');
+  if (existsSync(path.join(courseDir(course), 'grade_format.json')) && !existsSync(rulesFile(course)) || isOldGradebook(text)) throw madeByOlder(course);
+  const book = await readBook(gbFile(course)) ?? emptyBook();
+  const noColumns = folders.filter(a => !book.order.includes(a)), noFolder = book.order.filter(a => !folders.includes(a));
+  if (noColumns.length || noFolder.length) throw new Error(`The gradebook ${gbFile(course)} doesn't match the folders in assignments.${noColumns.length ? ` Not in the gradebook: ${noColumns.join(', ')}.` : ''}${noFolder.length ? ` No folder: ${noFolder.join(', ')}.` : ''} No changes were made.`);
+  for (const a of book.order) await addBoxes(book.defs[a], assignmentDir(course, a));
   for (const c of await readClasses(course)) {
     const had = new Set(book.rows.filter(r => r.class === c.name).map(r => r.student_id));
     syncClass(book, c.name, c.entries, linkedTo(course, book, c.name));
@@ -128,11 +129,11 @@ async function loadBook(course: string): Promise<CourseBook> {
     console.warn(`Gradebook rows were missing in ${course}/${c.name}: ${added.join(', ')}`);
     repaired.set(course, new Set([...(repaired.get(course) ?? []), ...added.map(id => `${c.name}/${id}`)]));
   }
-  return book;
+  return markSubmitted(book, await findPdfs(course, book));
 }
 const repaired = new Map<string, Set<string>>(); // rows added back since the course was last opened, so the teacher can be told
 const linkedTo = (course: string, book: CourseBook, className: string) => book.order.filter(a => existsSync(path.join(assignmentDir(course, a), className)));
-async function handedIn(course: string, book: CourseBook): Promise<(className: string, student_id: string, assignment: string) => boolean> {
+async function findPdfs(course: string, book: CourseBook): Promise<(className: string, student_id: string, assignment: string) => boolean> {
   const found = new Set<string>(); const ids = new Map<string, ManifestEntry[]>();
   for (const r of book.rows) ids.set(r.class, [...(ids.get(r.class) ?? []), { student_id: r.student_id, name: r.name }]);
   await Promise.all(book.order.flatMap(a => [...ids].map(async ([cls, entries]) => {
@@ -140,7 +141,7 @@ async function handedIn(course: string, book: CourseBook): Promise<(className: s
   })));
   return (cls, id, a) => found.has(JSON.stringify([cls, id, a]));
 }
-const bookText = async (course: string, book: CourseBook) => serializeCourseGradebook(book, book.defs, await handedIn(course, book));
+const bookText = async (course: string, book: CourseBook) => serializeCourseGradebook(markSubmitted(book, await findPdfs(course, book)));
 const saveBook = async (course: string, book: CourseBook) => atomicWrite(gbFile(course), await bookText(course, book));
 const gradedCount = (book: CourseBook, assignment: string, className?: string) => book.rows.filter(r => (className === undefined || r.class === className) && hasPoints(r.segments[assignment])).length;
 
@@ -151,10 +152,8 @@ async function saveKey(course: string, assignment: string, doc: unknown, opts: {
   const lost = pointsLost(book, assignment, questions);
   if (lost.ids.length && !opts.erasePoints) return `Removing ${lost.ids.join(', ')} erases the points on it for ${lost.students} student(s). Points on other questions stay.`;
   applyKey(book, assignment, questions, key);
-  const csv = await bookText(course, book); // can throw, so do it before writing anything
-  const doc2: AnswerKey = { questions, maxPoints: key.maxPoints };
-  await atomicWrite(path.join(assignmentDir(course, assignment), 'key.json'), JSON.stringify(doc2, null, 2));
-  await atomicWrite(gbFile(course), csv); return null;
+  await saveBook(course, book); // first: if it's locked, nothing has changed
+  await atomicWrite(keyFile(assignmentDir(course, assignment)), JSON.stringify(boxesOf(questions), null, 2)); return null;
 }
 async function readManifest(course: string, className: string) {
   const text = await ifMissing<string | null>(fs.readFile(manifestFile(course, className), 'utf8'), null);
@@ -234,17 +233,17 @@ handle('workspace:use-default', async () => useWorkspace(await setDefault((await
 
 // Courses
 handle('course:list', async () => (await listDirs(root())).filter(n => !n.startsWith('.')).sort());
-handle('course:create', async (name: string, format: GradeFormat) => {
-  assertName(name); await assertUniqueDir(root(), name, 'Course'); validateGradeFormat(format); // before making any folders
+handle('course:create', async (name: string, rules: GradebookRules) => {
+  assertName(name); await assertUniqueDir(root(), name, 'Course'); validateRules(rules); // before making any folders
   await fs.mkdir(path.join(courseDir(name), 'manifests'), { recursive: true }); await fs.mkdir(path.join(courseDir(name), 'assignments'), { recursive: true });
-  await saveFormat(name, format); await saveBook(name, emptyBook());
+  await saveRules(name, rules); await saveBook(name, emptyBook());
 });
-handle('course:format', readFormat);
-handle('course:set-format', async (course: string, format: GradeFormat) => {
+handle('course:rules', readRules);
+handle('course:set-rules', async (course: string, rules: GradebookRules) => { // the choices for single students aren't part of the dialog, so they stay as they are
   await assertDir(courseDir(course), 'Course');
-  const onDisk = await listDirs(path.join(courseDir(course), 'assignments')), missing = onDisk.filter(a => !format.assignments[a]);
+  const onDisk = await listDirs(path.join(courseDir(course), 'assignments')), missing = onDisk.filter(a => !rules.assignments[a]), students = (await readRules(course))?.students;
   if (missing.length) throw new Error(`Pick a section for ${missing.join(', ')}.`);
-  await saveFormat(course, format);
+  await saveRules(course, { ...rules, ...(students && { students }) });
 });
 handle('course:rename', async (course: string, newName: string) => {
   assertName(newName); await assertUniqueDir(root(), newName, 'Course');
@@ -261,10 +260,11 @@ handle('assignment:create', async (course: string, name: string, section?: strin
   assertName(name); await assertDir(courseDir(course), 'Course');
   await assertUniqueDir(path.join(courseDir(course), 'assignments'), name, 'Assignment');
   const book = await loadBook(course); // before mkdir: a folder without gradebook columns breaks every later load
-  const format = await readFormat(course), newFormat = format && withAssignment(format, name, section);
+  const rules = await readRules(course), newRules = rules && withAssignment(rules, name, section);
+  addAssignment(book, name, [], { maxPoints: {} });
   await fs.mkdir(assignmentDir(course, name), { recursive: true });
-  addAssignment(book, name, [], { maxPoints: {} }); await saveBook(course, book);
-  if (newFormat) await saveFormat(course, newFormat);
+  try { await saveBook(course, book); } catch (e) { await fs.rmdir(assignmentDir(course, name)); throw e; }
+  if (newRules) await saveRules(course, newRules);
 });
 handle('assignment:read', async (course: string, assignment: string) => {
   const base = assignmentDir(course, assignment); await assertDir(base, 'Assignment');
@@ -273,31 +273,31 @@ handle('assignment:read', async (course: string, assignment: string) => {
 });
 handle('assignment:rename', async (course: string, assignment: string, newName: string) => {
   assertName(newName); await assertUniqueDir(path.join(courseDir(course), 'assignments'), newName, 'Assignment');
-  const book = renameAssignment(await loadBook(course), assignment, newName), format = await readFormat(course), rule = format?.assignments[assignment];
+  const book = renameAssignment(await loadBook(course), assignment, newName), rules = await readRules(course);
   await rename(assignmentDir(course, assignment), assignmentDir(course, newName));
   try {
-    if (format && rule) await saveFormat(course, withAssignment(withoutAssignment(format, assignment), newName, rule.section, rule));
+    if (rules) await saveRules(course, renameInRules(rules, assignment, newName));
     await saveBook(course, book);
-  } catch (e) { await rename(assignmentDir(course, newName), assignmentDir(course, assignment)); if (format) await saveFormat(course, format); throw e; }
+  } catch (e) { await rename(assignmentDir(course, newName), assignmentDir(course, assignment)); if (rules) await saveRules(course, rules); throw e; }
 });
 handle('assignment:delete', async (course: string, assignment: string) => {
-  const { book, segment } = removeAssignment(await loadBook(course), assignment), format = await readFormat(course);
+  const { book, segment } = removeAssignment(await loadBook(course), assignment), rules = await readRules(course);
   const dest = trashPath(root(), assignment, new Date().toISOString());
-  await atomicWrite(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment, rule: format?.assignments[assignment] }, null, 2));
+  await atomicWrite(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment, rule: rules?.assignments[assignment], choices: pickChoices(rules, (_id, a) => a === assignment) }, null, 2));
   await rename(assignmentDir(course, assignment), path.join(dest, 'folder'));
-  await saveBook(course, book); if (format) await saveFormat(course, withoutAssignment(format, assignment));
+  await saveBook(course, book); if (rules) await saveRules(course, withoutAssignment(rules, assignment));
 });
 handle('assignment:linked', async (course: string, assignment: string) => {
   // gradedCount: students with any points, i.e. what unlinking would lose. done/total: students fully graded, out of those given the assignment.
+  // missing, lateNotIn: students who haven't turned it in, without and with the late flag.
   const book = await loadBook(course); const questions = book.defs[assignment]?.questions ?? []; const out = [];
   for (const name of (await listDirs(assignmentDir(course, assignment))).sort()) {
     if (!existsSync(manifestFile(course, name))) continue;
     const { entries } = await readManifest(course, name);
-    const withPdf = new Set(matchPdfs(entries, await listDir(path.join(assignmentDir(course, assignment), name))).matched.map(m => m.entry.student_id));
     const segs = new Map(book.rows.filter(r => r.class === name).map(r => [r.student_id, r.segments[assignment]]));
-    const given = entries.filter(e => segs.get(e.student_id)?.present || withPdf.has(e.student_id));
+    const given = entries.filter(e => segs.get(e.student_id)?.present), missing = given.map(e => segs.get(e.student_id)).filter(isMissing);
     const done = questions.length ? given.filter(e => !segs.get(e.student_id)?.recheck.length && gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
-    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length, recheck: [...segs.values()].filter(s => s?.recheck.length).map(s => s.recheck) });
+    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length, missing: missing.filter(s => !s!.late).length, lateNotIn: missing.filter(s => s!.late).length, recheck: [...segs.values()].filter(s => s?.recheck.length).map(s => s.recheck) });
   }
   return out;
 });
@@ -309,17 +309,17 @@ handle('assignment:link', async (course: string, assignment: string, className: 
   await saveBook(course, book);
 });
 handle('assignment:unlink', async (course: string, assignment: string, className: string) => {
-  const book = await loadBook(course);
+  const book = await loadBook(course), rules = await readRules(course), gone = new Set(book.rows.filter(r => r.class === className).map(r => r.student_id)), theirs = (id: string, a: string) => a === assignment && gone.has(id), choices = pickChoices(rules, theirs);
   const grades = book.rows.filter(r => r.class === className && hasPoints(r.segments[assignment])).map(r => ({ student_id: r.student_id, name: r.name, ...r.segments[assignment] }));
   for (const r of book.rows) if (r.class === className) delete r.segments[assignment];
   const dir = path.join(assignmentDir(course, assignment), className);
   const dest = trashPath(root(), `${assignment}-${className}`, new Date().toISOString());
-  if (grades.length) await atomicWrite(path.join(dest, 'removed-grades.json'), JSON.stringify({ course, assignment, className, grades }, null, 2));
+  if (grades.length || Object.keys(choices).length) await atomicWrite(path.join(dest, 'removed-grades.json'), JSON.stringify({ course, assignment, className, grades, choices }, null, 2));
   if (existsSync(dir)) { await fs.mkdir(dest, { recursive: true }); await rename(dir, path.join(dest, 'pdfs')); }
-  await saveBook(course, book);
+  await saveBook(course, book); if (rules) await saveRules(course, withoutChoices(rules, theirs));
 });
 
-// Key: key.pdf plus key.json (question boxes and max points)
+// Key: key.pdf, the boxes in key.json, and the questions and max points in the gradebook
 handle('key:save', (course: string, assignment: string, doc: AnswerKey, opts?: { erasePoints?: boolean }) => saveKey(course, assignment, doc, opts));
 async function replaceKeyPdf(src: string, course: string, assignment: string) {
   const dest = path.join(assignmentDir(course, assignment), 'key.pdf'), old = await ifMissing<Buffer | null>(fs.readFile(dest), null);
@@ -330,10 +330,10 @@ async function replaceKeyPdf(src: string, course: string, assignment: string) {
 handle('key:upload-pdf', async (src: string, course: string, assignment: string) => {
   await assertDir(assignmentDir(course, assignment), 'Assignment'); await replaceKeyPdf(src, course, assignment);
 });
-// An exported key is a plain folder holding key.pdf and key.json.
+// An exported key is a plain folder holding key.pdf and a key.json that has the questions and max points too.
 ipcMain.handle('key:export', async (_e, course: string, assignment: string) => {
-  const base = assignmentDir(course, assignment); const files = ['key.pdf', 'key.json'];
-  for (const f of files) if (!existsSync(path.join(base, f))) throw new Error(`Cannot export: missing ${f}`);
+  const files = ['key.pdf', 'key.json'], pdf = path.join(assignmentDir(course, assignment), 'key.pdf'), { questions, key } = (await loadBook(course)).defs[assignment];
+  if (!existsSync(pdf)) throw new Error('Cannot export: missing key.pdf');
   const { canceled, filePath: dest } = await dialog.showSaveDialog(win(), { title: 'Export key', defaultPath: `${assignment} key`, buttonLabel: 'Export' });
   if (canceled || !dest) return null;
   if (!path.relative(root(), dest).startsWith('..') && !path.isAbsolute(path.relative(root(), dest))) throw new Error('Export the key to a folder outside the workspace. To reuse it in another assignment here, use Import key there.'); // could overwrite another assignment's key behind the gradebook's back
@@ -341,13 +341,20 @@ ipcMain.handle('key:export', async (_e, course: string, assignment: string) => {
     const c = await dialog.showMessageBox(win(), { type: 'warning', buttons: ['Cancel', 'Replace'], defaultId: 0, cancelId: 0, message: `Replace the key already in ${dest}?` });
     if (c.response !== 1) return null;
   }
-  for (const f of files) await atomicCopy(path.join(base, f), path.join(dest, f));
+  await atomicCopy(pdf, path.join(dest, 'key.pdf')); await atomicWrite(path.join(dest, 'key.json'), JSON.stringify({ questions, maxPoints: key.maxPoints } satisfies AnswerKey, null, 2));
   return dest;
 });
+// An assignment's own folder works too: its questions and points then come from the gradebook of its course.
+async function readKeyFolder(dir: string): Promise<AnswerKey> {
+  const doc = await readJson(keyFile(dir)); if (!doc || !existsSync(path.join(dir, 'key.pdf'))) throw new Error(`No key found in ${dir}. Pick a folder that contains key.pdf and key.json.`);
+  try {
+    if (!('boxes' in doc)) { const { questions, key } = validateAnswerKey(doc); return { questions, maxPoints: key.maxPoints }; }
+    const def = (await readBook(path.join(dir, '../../gradebook.csv')))?.defs[path.basename(dir)]; if (!def) throw new Error('it has no max points. Use Export key to copy a key somewhere else.');
+    return { questions: withBoxes(def.questions, validateBoxes(doc)), maxPoints: def.key.maxPoints };
+  } catch (e: any) { throw new Error(`Cannot use the key in ${dir}: ${e?.message ?? e}`); }
+}
 handle('key:import', async (course: string, assignment: string, dir: string, opts?: { erasePoints?: boolean }) => {
-  const def = await readKey(dir);
-  if (!def || !existsSync(path.join(dir, 'key.pdf'))) throw new Error(`No key found in ${dir}. Pick a folder that contains key.pdf and key.json.`);
-  const warning = await saveKey(course, assignment, { questions: def.questions, maxPoints: def.key.maxPoints }, opts); if (warning) return warning;
+  const warning = await saveKey(course, assignment, await readKeyFolder(dir), opts); if (warning) return warning;
   await replaceKeyPdf(path.join(dir, 'key.pdf'), course, assignment); return null;
 });
 
@@ -374,15 +381,15 @@ handle('class:rename', async (course: string, oldName: string, newName: string) 
   await saveBook(course, book);
 });
 handle('class:delete', async (course: string, className: string) => {
-  const { book, rows } = extractClassRows(await loadBook(course), className);
+  const { book, rows } = extractClassRows(await loadBook(course), className), rules = await readRules(course), gone = new Set(rows.map(r => r.student_id)), theirs = (id: string) => gone.has(id);
   const dest = trashPath(root(), className, new Date().toISOString());
-  await atomicWrite(path.join(dest, 'gradebook-rows.json'), JSON.stringify({ course, className, rows }, null, 2));
+  await atomicWrite(path.join(dest, 'gradebook-rows.json'), JSON.stringify({ course, className, rows, choices: pickChoices(rules, theirs) }, null, 2));
   if (existsSync(manifestFile(course, className))) await rename(manifestFile(course, className), path.join(dest, 'manifest.csv'));
   for (const a of await listDirs(path.join(courseDir(course), 'assignments'))) {
     const folder = path.join(assignmentDir(course, a), className);
     if (existsSync(folder)) await rename(folder, path.join(dest, a));
   }
-  await saveBook(course, book);
+  await saveBook(course, book); if (rules) await saveRules(course, withoutChoices(rules, theirs));
 });
 handle('manifest:read', readManifest);
 handle('course:shared-ids', async (course: string) => sharedIds(await readClasses(course))); // from before imports were checked, or files edited by hand
@@ -400,23 +407,32 @@ handle('manifest:replace', async (course: string, className: string, csvText: st
 handle('fs:read-text', (file: string) => fs.readFile(file, 'utf8'));
 
 // Grades
-// Brings the file up to date with PDFs added or removed outside the app, and with columns added by newer versions.
+// Brings the file up to date with PDFs added or removed outside the app.
 handle('gradebook:refresh', async (course: string) => {
   const book = await loadBook(course), text = await bookText(course, book);
   if (text !== await ifMissing(fs.readFile(gbFile(course), 'utf8'), '')) await atomicWrite(gbFile(course), text);
   const back = [...(repaired.get(course) ?? [])]; repaired.delete(course); return back;
 });
 handle('gradebook:read', async (course: string) => {
-  const book = await loadBook(course); return buildGradebook(book, await readFormat(course), await readClasses(course), await handedIn(course, book));
+  const book = await loadBook(course); return buildGradebook(book, await readRules(course), await readClasses(course));
 });
+async function needRules(course: string): Promise<GradebookRules> { const rules = await readRules(course); if (!rules) throw new Error('Choose how final grades are worked out first.'); return rules; }
 handle('course:set-section', async (course: string, assignment: string, section: string) => {
-  const format = await readFormat(course); if (!format) throw new Error('Choose how final grades are worked out first.');
-  await assertDir(assignmentDir(course, assignment), 'Assignment'); await saveFormat(course, withAssignment(format, assignment, section, format.assignments[assignment]));
+  const rules = await needRules(course);
+  await assertDir(assignmentDir(course, assignment), 'Assignment'); await saveRules(course, withAssignment(rules, assignment, section, rules.assignments[assignment]));
 });
 handle('course:set-curve', async (course: string, assignment: string | null, curve: Curve | null) => {
-  const format = await readFormat(course); if (!format) throw new Error('Choose how final grades are worked out first.');
-  await saveFormat(course, setCurve(format, assignment, curve));
+  await saveRules(course, setCurve(await needRules(course), assignment, curve));
 });
+// What the teacher decided about one student's assignment. choice: null means the grade is worked out as usual.
+handle('score:set', async (course: string, assignment: string, className: string, student_id: string, late: boolean, choice: Choice | null) => {
+  const book = await loadBook(course), was = book.rows.find(r => r.class === className && r.student_id === student_id)?.segments[assignment]?.late, rules = await readRules(course), old = rules?.students?.[student_id]?.[assignment] ?? null;
+  const newRules = JSON.stringify(old) === JSON.stringify(choice) ? null : setChoice(await needRules(course), student_id, assignment, choice); // checks it before anything is saved
+  if (was !== late) await saveBook(course, setLate(book, assignment, className, student_id, late));
+  if (newRules) await saveRules(course, newRules);
+});
+handle('late:set', async (course: string, assignment: string, className: string, student_id: string, late: boolean) => saveBook(course, setLate(await loadBook(course), assignment, className, student_id, late)));
+handle('late:missing', async (course: string, assignment: string, late: boolean) => { const book = await loadBook(course), n = setMissingLate(book, assignment, late); await saveBook(course, book); return n; });
 handle('grade:list', async (course: string, assignment: string, className: string) => {
   const out: Record<string, Segment> = {};
   for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];
@@ -425,8 +441,7 @@ handle('grade:list', async (course: string, assignment: string, className: strin
 handle('grade:save', async (course: string, assignment: string, className: string, student_id: string, points: Record<string, string>, marks?: unknown, confirmed?: string) => {
   const book = await loadBook(course); const def = book.defs[assignment];
   if (!def?.questions.length || questionsWithoutBox(def.questions).length) throw new Error('Draw the question boxes before grading.');
-  const allowOverride = !!(await submissionFile(course, assignment, className, student_id)); // a PDF makes an N/A (late) student gradable
-  upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { allowOverride, confirmed });
+  upsertGrade(book, className, student_id, assignment, points, def.questions, def.key, { confirmed });
   if (marks !== undefined) await atomicWrite(marksFile(course, assignment, className, student_id), JSON.stringify({ strokes: validateMarks({ strokes: marks }) }));
   await saveBook(course, book);
 });
@@ -482,7 +497,7 @@ handle('submissions:import', async (course: string, assignment: string, subs: Su
       }
       await atomicCopy(s.path, path.join(dir, `${s.student_id}.pdf`));
     }
-  } finally { await saveBook(course, book); } // even if a later copy fails: keeps the flags, and those handed in are no longer Missing
+  } finally { await saveBook(course, book); } // even if a later copy fails: keeps the flags, and says who has turned it in
 });
 
 // Saved page alignments, in <class>/alignment/<student>.json. Only valid for the exact PDFs they were made from.
@@ -562,11 +577,10 @@ handle('trash:restore', async (entry: string) => {
     const meta = JSON.parse(await fs.readFile(segFile, 'utf8')); const dest = assignmentDir(meta.course, meta.assignment);
     if (existsSync(dest)) throw new Error(`Restore collision: assignment already exists: ${meta.assignment}`);
     const book = await loadBook(meta.course);
-    book.defs[meta.assignment] = (await readKey(path.join(src, 'folder'))) ?? { questions: [], key: { maxPoints: {} } };
     restoreAssignment(book, meta.segment);
     await rename(path.join(src, 'folder'), dest); await saveBook(meta.course, book);
-    const format = await readFormat(meta.course); // if its section is gone, the course asks for one
-    if (format && (format.sections.length === 1 || format.sections.some(s => s.name === meta.rule?.section))) await saveFormat(meta.course, withAssignment(format, meta.assignment, meta.rule?.section, meta.rule));
+    const rules = await readRules(meta.course); // if its section is gone, the course asks for one
+    if (rules && (rules.sections.length === 1 || rules.sections.some(s => s.name === meta.rule?.section))) await saveRules(meta.course, withChoices(withAssignment(rules, meta.assignment, meta.rule?.section, meta.rule), meta.choices));
     await fs.rm(src, { recursive: true }); return meta.assignment;
   }
   const rowsFile = path.join(src, 'gradebook-rows.json');
@@ -579,7 +593,7 @@ handle('trash:restore', async (entry: string) => {
     for (const f of folders) await assertDir(assignmentDir(meta.course, f.assignment), `Cannot restore class: assignment '${f.assignment}'`); // recreating it would add a folder with no gradebook columns
     for (const f of folders) await rename(f.from, f.to);
     if (existsSync(path.join(src, 'manifest.csv'))) await rename(path.join(src, 'manifest.csv'), manifest);
-    await saveBook(meta.course, book);
+    await saveBook(meta.course, book); const rules = await readRules(meta.course); if (rules) await saveRules(meta.course, withChoices(rules, meta.choices));
     await fs.rm(src, { recursive: true }); return meta.className;
   }
   if (!existsSync(path.join(src, 'manifests'))) throw new Error(`${entry} can't be restored automatically. Copy its files back by hand from ${src}.`);

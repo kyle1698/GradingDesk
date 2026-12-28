@@ -12,11 +12,12 @@ import { manifestToCsv } from '../core/manifest';
 import { COURSE_LEVEL, Gradebook, type OpenScore, type Place } from './Gradebook';
 import type { GradebookView } from '../core/finalGrades';
 import { SectionTag } from './SectionTag';
+import type { SaveScore } from './ScoreDialog';
 import { DefaultWorkspaceDialog } from './DefaultWorkspaceDialog';
 import type { Tool, View } from './Viewer';
 import { GradingPages } from './GradingPages';
 import type { Stroke } from '../core/marks';
-import { sortAssignments, type GradeFormat } from '../core/gradeFormat';
+import { sortAssignments, type GradebookRules } from '../core/gradebookRules';
 import type { Curve } from '../core/curve';
 import { locate, placer } from '../core/align';
 import { useLayout } from './layout';
@@ -26,7 +27,7 @@ import { describeSave, editedIds } from '../core/edits';
 import { parsePoints } from '../core/gradebook';
 import { matchPdfs } from '../core/manifest';
 import { freshQuestions, inOrder, isDrawn, validateRegion, missingKeyQuestions, questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
-import { gradedQuestions, pointsEarned, type Segment } from '../core/courseGradebook';
+import { gradedQuestions, isMissing, pointsEarned, type Segment } from '../core/courseGradebook';
 import type { PickedFile, Submission } from '../core/submissions';
 import type { AnswerKey, KeyDoc, ManifestEntry, Question, Region } from '../core/types';
 import './styles.css';
@@ -73,7 +74,7 @@ export default function App() {
   const [ws, setWs] = useState<Workspace>({ path: '', default: '', chosen: true, first: false, recents: [] }); const [askDefault, setAskDefault] = useState(false); const [recentsOpen, setRecentsOpen] = useState(false);
   const [courses, setCourses] = useState<string[]>([]); const [classes, setClasses] = useState<string[]>([]); const [assignments, setAssignments] = useState<string[]>([]);
   const [course, setCourse] = useState(''); const [className, setClassName] = useState(''); const [assignment, setAssignment] = useState('');
-  const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number; recheck: string[][] }[]>([]); // recheck: per student who needs one, the questions
+  const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number; missing: number; lateNotIn: number; recheck: string[][] }[]>([]); // missing, lateNotIn: not turned in, without and with the late flag. recheck: per student who needs one, the questions
   const [bulk, setBulk] = useState<Set<string>>(new Set()); const lastClassIdx = useRef(-1);
   const [questions, setQuestions] = useState<Question[]>([]); const [key, setKey] = useState<KeyDoc>({ maxPoints: {} });
   const [hasKeyPdf, setHasKeyPdf] = useState(false); const [keyImgs, setKeyImgs] = useState<string[]>([]); const [keyPages, setKeyPages] = useState(0); const [keyVersion, setKeyVersion] = useState(0); const [keyOpen, setKeyOpen] = useState(true); const [keySaves, setKeySaves] = useState(0);
@@ -89,8 +90,8 @@ export default function App() {
   // Pages visited, for back and forward. Going back to the grading view keeps whatever is selected there now.
   const [trail, setTrail] = useState<{ stops: Stop[]; at: number }>({ stops: [{ view: 'grading', course: '', place: COURSE_LEVEL }], at: 0 });
   const [toOpen, setToOpen] = useState<OpenScore | null>(null); // a score clicked in the gradebook, opened once its assignment has loaded
-  const [format, setFormat] = useState<GradeFormat | null>(null);
-  const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradeFormat | null; assignments: string[] } | null>(null); // open dialogs
+  const [format, setFormat] = useState<GradebookRules | null>(null);
+  const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradebookRules | null; assignments: string[] } | null>(null); // open dialogs
   const [creating, setCreating] = useState<'class' | 'assignment' | null>(null); const [moving, setMoving] = useState('');
   const [roster, setRoster] = useState<{ students: ManifestEntry[]; elsewhere: Map<string, string> } | null>(null);
   const [sortBy, setSortBy] = useState<'name' | 'section'>(() => localStorage.getItem('assignmentSort') === 'section' ? 'section' : 'name');
@@ -135,7 +136,7 @@ export default function App() {
   const closeGrading = () => { gradingLoad.current++; setOpening(''); setGrading(null); pdfs.drop([keyPath]); };
   const loadCourse = async (c: string) => {
     setClasses(c ? await invoke('class:list', c) : []); setAssignments(c ? await invoke('assignment:list', c) : []);
-    setShared(c ? await invoke('course:shared-ids', c) : []); setFormat(c ? await invoke('course:format', c) : null);
+    setShared(c ? await invoke('course:shared-ids', c) : []); setFormat(c ? await invoke('course:rules', c) : null);
     const back: string[] = c ? await invoke('gradebook:refresh', c) : [];
     if (back.length) note([`These students were in the class list but not in the gradebook of ${c}, so they were added: ${back.join(', ')}. That's expected if the list was changed outside GradingDesk. If any of them had points before, check their grades.`]);
   };
@@ -424,7 +425,7 @@ export default function App() {
     for (const cls of queue.classes) {
       const { students, problems } = await classWork(course, assignment, cls); note(problems); prepare(students, cls);
       for (const s of students) {
-        if (!s.file && !s.segment?.present) continue; // N/A
+        if (!s.segment?.present) continue; // N/A
         if (s.segment?.recheck.length) rechecks++;
         const qIndex = questions.findIndex(q => isDue(q, s.segment?.points ?? {}, s.segment?.recheck ?? [], queue.only)); if (qIndex < 0) continue;
         if (s.file && await openStudent(s, cls, qIndex, queue)) {
@@ -447,13 +448,25 @@ export default function App() {
     if (cls === className) setMarkedCount(await invoke('marked:count', course, assignment, cls));
     note(failed);
   });
-  const toRecheck = linked.flatMap(l => l.recheck);
+  const toRecheck = linked.flatMap(l => l.recheck), missing = linked.reduce((s, l) => s + l.missing, 0), lateNotIn = linked.reduce((s, l) => s + l.lateNotIn, 0);
   const confirmAllRechecks = () => change(async () => {
     const ids = questions.map(q => q.id).filter(id => toRecheck.some(r => r.includes(id)));
     if (!confirm(`Keep the points as they are for all ${toRecheck.length} student(s) marked Recheck?\nQuestions: ${ids.join(', ')}`)) return;
     await invoke('recheck:confirm-all', course, assignment); await refreshLinks();
     for (const l of linked) await refreshMarked(l.name);
     setGradeStatus('All rechecks confirmed.');
+  });
+  // The teacher decides what's late, whenever they like. The flag stays when the work comes in.
+  const markLate = (late: boolean) => change(async () => {
+    const who = linked.map(l => ({ name: l.name, n: late ? l.missing : l.lateNotIn })).filter(l => l.n), n = who.reduce((s, l) => s + l.n, 0);
+    if (!confirm(`${late ? `Mark ${n} student(s) who haven't turned in ${assignment} as late?` : `Mark ${n} late student(s) as missing again?`}\n${who.map(l => `${l.name}: ${l.n}`).join('\n')}\n\n${late ? "They still count as missing until it's turned in. Then the late penalty applies." : 'Students who already turned it in late stay late.'}`)) return;
+    await invoke('late:missing', course, assignment, late); await refreshLinks();
+  });
+  const setLate = (late: boolean) => attempt(async () => {
+    if (!grading) return; const { className: cls, student: { student_id } } = grading;
+    await invoke('late:set', course, assignment, cls, student_id, late);
+    setGrading(g => g && g.student.student_id === student_id && g.student.segment ? { ...g, student: { ...g.student, segment: { ...g.student.segment, late } } } : g);
+    if (className) await loadClass(course, assignment, className);
   });
   const openMarked = () => attempt(async () => { await refreshMarked(className); await invoke('marked:open', course, assignment, className); });
   const setPoints = (id: string, v: string) => {
@@ -519,9 +532,9 @@ export default function App() {
   useEffect(() => { if (toOpen) { setToOpen(null); clickStudent(toOpen.student_id, toOpen.question); } }, [toOpen]);
   const studentBadge = (id: string) => {
     const s = byId.get(id)!; if (!assignment) return null;
-    if (!s.file && !s.segment?.present) return <span className="badge">N/A</span>;
+    if (!s.segment?.present) return <span className="badge">N/A</span>;
     const n = gradedQuestions(s.segment, questions), finished = questions.length > 0 && n === questions.length;
-    return <>{!s.file && <span className="badge warn">Missing</span>}{!!s.segment?.recheck.length && <span className="badge warn" title={s.segment.recheck.join(', ')}>Recheck</span>}
+    return <>{isMissing(s.segment) && !s.segment.late && <span className="badge warn">Missing</span>}{s.segment.late && <span className="badge warn" title={isMissing(s.segment) ? 'Not turned in yet' : 'Turned in late'}>{isMissing(s.segment) ? 'Late, not in' : 'Late'}</span>}{!!s.segment?.recheck.length && <span className="badge warn" title={s.segment.recheck.join(', ')}>Recheck</span>}
       {(s.file || n > 0) && questions.length > 0 && <span className={`badge ${finished && !s.segment?.recheck.length ? 'done' : ''}`}>{finished ? `${pointsEarned(s.segment!, questions)}/${totalMax} points` : `${n}/${questions.length} graded`}</span>}</>;
   };
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
@@ -563,10 +576,11 @@ export default function App() {
     let i = trail.at + by; while (trail.stops[i] && trail.stops[i].course && !courses.includes(trail.stops[i].course)) i += by; return trail.stops[i] ? i : null;
   };
   const step = (by: 1 | -1) => { const i = stepTo(by); if (i !== null && !document.querySelector('dialog[open]')) void visit(trail.stops[i], i); };
-  const setCurve = (assignment: string | null, curve: Curve | null) => attempt(async () => { await invoke('course:set-curve', course, assignment, curve); setFormat(await invoke('course:format', course)); await loadGrades(course); });
-  const editFormat = (n: string) => attempt(async () => setFormatFor({ course: n, isNew: false, format: await invoke('course:format', n), assignments: await invoke('assignment:list', n) }));
-  const saveFormat = async (name: string, f: GradeFormat) => {
-    try { await invoke(formatFor!.isNew ? 'course:create' : 'course:set-format', name, f); } catch (e) { return errorText(e); }
+  const setCurve = (assignment: string | null, curve: Curve | null) => attempt(async () => { await invoke('course:set-curve', course, assignment, curve); setFormat(await invoke('course:rules', course)); await loadGrades(course); });
+  const saveScore: SaveScore = async (s, a, late, choice) => { try { await invoke('score:set', course, a, s.className, s.student_id, late, choice); } catch (e) { return errorText(e); } await loadGrades(course); return null; };
+  const editFormat = (n: string) => attempt(async () => setFormatFor({ course: n, isNew: false, format: await invoke('course:rules', n), assignments: await invoke('assignment:list', n) }));
+  const saveFormat = async (name: string, f: GradebookRules) => {
+    try { await invoke(formatFor!.isNew ? 'course:create' : 'course:set-rules', name, f); } catch (e) { return errorText(e); }
     if (formatFor!.isNew) void attempt(async () => setCourses(await invoke('course:list'))); else if (name === course) { setFormat(f); if (view === 'gradebook') void loadGrades(name); }
     setFormatFor(null); return null;
   };
@@ -585,7 +599,7 @@ export default function App() {
     setCreating(null); void attempt(() => loadCourse(course)); return null;
   };
   const moveTo = async (section: string) => {
-    try { await invoke('course:set-section', course, moving, section); setFormat(await invoke('course:format', course)); } catch (e) { return errorText(e); }
+    try { await invoke('course:set-section', course, moving, section); setFormat(await invoke('course:rules', course)); } catch (e) { return errorText(e); }
     setMoving(''); return null;
   };
   const inSections = !!format && format.sections.length > 1;
@@ -627,7 +641,7 @@ export default function App() {
     {issues.length > 0 && <div className="banner issues"><ul>{issues.map(i => <li key={i}>{i}</li>)}</ul><button aria-label="Dismiss issues" onClick={() => setIssues([])}>✕</button></div>}
     {shared.length > 0 && <div className="banner issues"><ul>{shared.map(s => <li key={s.classes.join("/")}>Student ID(s) {s.ids.join(", ")} in more than one class: {s.classes.join(', ')}. A student can only be in one class per course, so delete the extra class or import a corrected list.</li>)}</ul></div>}
     {view === 'gradebook' && <Gradebook data={grades ?? { sections: [], assignments: [], students: [], problem: null, former: 0, finalCurve: null }} course={grades ? course : ''} courses={courses} place={place} setPlace={p => visit({ view: 'gradebook', course, place: p })}
-      onCourse={c => visit({ view: 'gradebook', course: c, place: COURSE_LEVEL })} onFormat={() => editFormat(course)} onOpen={score => visit({ view: 'grading', course, place, score })} onCurve={setCurve} />}
+      onCourse={c => visit({ view: 'gradebook', course: c, place: COURSE_LEVEL })} onFormat={() => editFormat(course)} onOpen={score => visit({ view: 'grading', course, place, score })} onCurve={setCurve} onScore={saveScore} />}
     <div className={`grading-view ${view === 'grading' ? '' : 'hidden'}`}>
     <div className="navigator" ref={navRef} style={{ height: layout.navHeight }}>
       <Column title="Courses" newLabel="course" items={courses} selected={course} width={layout.colWidths[0]} colRef={colRef(0)}
@@ -681,6 +695,8 @@ export default function App() {
           <button title="Every question of every student, including those already graded" onClick={() => change(() => gradeAll(gradeOrder))} disabled={!!keyProblem || uploading || !linked.length}>Grade all</button>
           {toRecheck.length > 0 && <button title="Only questions that changed after they were graded" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'recheck' }))} disabled={!!keyProblem || uploading}>Recheck ({toRecheck.length})</button>}
           {toRecheck.length > 0 && <button title="Accept the points as they are, for key changes that don't affect grades" onClick={confirmAllRechecks} disabled={uploading}>Confirm all rechecks</button>}
+          {missing > 0 && <button title="Everyone who hasn't turned it in, in every linked class" onClick={() => markLate(true)} disabled={uploading}>Mark all missing as late ({missing})</button>}
+          {lateNotIn > 0 && <button title="Undo it for students who still haven't turned it in" onClick={() => markLate(false)} disabled={uploading}>Mark all late as missing ({lateNotIn})</button>}
           {markedCount > 0 && <button onClick={openMarked}>Marked PDFs ({markedCount})</button>}</div>
       </div>
     </div>}
@@ -691,6 +707,7 @@ export default function App() {
         <div className="grade-top">
           <div className="grade-title"><h3>{grading.recheck.includes(q.id) ? 'Rechecking' : 'Grading'} {grading.student.student_id} {grading.student.name} — {q.id}{grading.pageMismatch && ' (full pages: page count differs from the key)'}</h3>
             {unsaved.length > 0 ? <span className="badge not-ready" title="Not in the gradebook yet">Not saved: {unsaved.join(', ')}</span> : <span className="badge done" title="Everything here is in the gradebook">Saved</span>}
+            <label title="Turned in late. The late penalty is in Grade settings."><input type="checkbox" checked={!!grading.student.segment?.late} onChange={e => setLate(e.target.checked)} /> Late</label>
             {grading.recheck.length > 0 && <span className="badge warn">To recheck: {grading.recheck.join(', ')}</span>}
             <span className="tools" onMouseDown={e => e.preventDefault() /* keeps the cursor in the points box */}>{(['move', 'pen', 'erase'] as Tool[]).map(t => <button key={t} type="button" className={t === tool ? 'on' : ''} aria-pressed={t === tool} onClick={() => setTool(t)}>{t === 'move' ? 'Move' : t === 'pen' ? 'Pen' : 'Eraser'}</button>)}<button type="button" title={`${MOD}Z, or ${MAC ? '⇧⌘' : 'Ctrl+Shift+'}Z to redo`} disabled={!grading.undo.length} onClick={undoStroke}>Undo</button>
               <button type="button" className={linkMoves ? 'on' : ''} aria-pressed={linkMoves} title="Move and zoom the student's page and the key together" onClick={() => { setLinkMoves(!linkMoves); localStorage.setItem('linkMoves', linkMoves ? 'no' : 'yes'); }}>Link movement</button>

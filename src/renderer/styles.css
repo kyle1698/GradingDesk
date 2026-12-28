@@ -87,3 +87,5 @@ input.bad,select.bad,.bad-box{border:2px solid var(--bad);background:var(--bad-b
 .handle.nw,.handle.se{cursor:nwse-resize}.handle.ne,.handle.sw{cursor:nesw-resize}.handle.n,.handle.s{cursor:ns-resize}.handle.w,.handle.e{cursor:ew-resize}
 .rename{position:relative;flex:1;min-width:0}.rename input{width:100%}.rename .why{position:absolute;z-index:6;top:100%;left:0;background:var(--bg);border:1px solid var(--bad);border-radius:5px;padding:2px 6px;width:max-content}.bad-box{border-radius:5px;padding:2px 6px}
 .saved{color:var(--done);animation:fade-out 1s both}@keyframes fade-out{to{opacity:0}}
+.score{display:flex;align-items:flex-start;justify-content:space-between;gap:4px}.score .icon-btn{color:var(--muted);height:auto;padding:0 4px}.score s,.score s *{color:var(--muted);text-decoration:line-through}.score .counts{display:block}.badge.edited{background:var(--accent-bg);color:var(--accent)}
+.modal .steps th{font-weight:600;padding-right:20px;white-space:nowrap}

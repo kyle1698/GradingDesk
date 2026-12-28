@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { curveBoosts, curveProblem, curveScores, describeCurve, type Curve } from '../src/core/curve';
 import { addAssignment, emptyBook, linkClass, upsertGrade } from '../src/core/courseGradebook';
 import { buildGradebook } from '../src/core/finalGrades';
-import type { GradeFormat } from '../src/core/gradeFormat';
+import type { GradebookRules } from '../src/core/gradebookRules';
 
 const scores = [['p2', 50], ['p2', 72], ['p3', 64], ['p3', 80]].map(([className, percent]) => ({ className: className as string, percent: percent as number })); // averages: p2 61, p3 72, all 66.5
 const curve = (c: Curve, s = scores) => curveScores(s, c).map(x => x === null ? null : Math.round(x * 100) / 100);
@@ -35,7 +35,7 @@ describe('curves', () => {
   it('reaches final grades without changing scores; missing work is not curved', () => {
     const q = [{ id: 'q1', page: 1, region: { x: 0, y: 0, width: 0.5, height: 0.5 } }], key = { maxPoints: { q1: 20 } }, kids = [{ student_id: '01', name: 'Ann' }, { student_id: '02', name: 'Bob' }, { student_id: '03', name: 'Cat' }], book = emptyBook();
     addAssignment(book, 't1', q, key); linkClass(book, 't1', 'a1', kids); upsertGrade(book, 'a1', '01', 't1', { q1: '10' }, q, key); upsertGrade(book, 'a1', '02', 't1', { q1: '16' }, q, key);
-    const format: GradeFormat = { sections: [{ name: 'Tests', weight: 100, combine: 'percentages' }], assignments: { t1: { section: 'Tests', missingAs: 0, curve: { kind: 'average', amount: 75 } } }, finalCurve: { kind: 'average', amount: 90 } };
+    const format: GradebookRules = { sections: [{ name: 'Tests', weight: 100, combine: 'percentages' }], assignments: { t1: { section: 'Tests', missingAs: 0, curve: { kind: 'average', amount: 75 } } }, finalCurve: { kind: 'average', amount: 90 } };
     const [ann, bob, cat] = buildGradebook(book, format, [{ name: 'a1', entries: kids }], (_c, id) => id !== '03').students;
     expect(ann.scores.t1).toMatchObject({ earned: 10, points: { q1: '10' }, curved: 60 }); expect([ann.uncurved, ann.final]).toEqual([60, 75]); expect([bob.uncurved, bob.final]).toEqual([90, 100]);
     expect(cat.scores.t1).toMatchObject({ status: 'Missing', curved: null, counts: { earned: 0, max: 20 } }); expect(cat.final).toBe(0);
@@ -43,7 +43,7 @@ describe('curves', () => {
   it('a final made only of missing work is not curved', () => {
     const q = [{ id: 'q1', page: 1, region: { x: 0, y: 0, width: 0.5, height: 0.5 } }], key = { maxPoints: { q1: 10 } }, a1 = [{ student_id: '01', name: 'Ann' }, { student_id: '02', name: 'Bob' }], a2 = [{ student_id: '10', name: 'Cat' }], book = emptyBook();
     addAssignment(book, 't1', q, key); linkClass(book, 't1', 'a1', a1); linkClass(book, 't1', 'a2', a2); upsertGrade(book, 'a1', '01', 't1', { q1: '7' }, q, key);
-    const format = (lump: boolean): GradeFormat => ({ sections: [{ name: 'Tests', weight: 100, combine: 'percentages' }], assignments: { t1: { section: 'Tests', missingAs: 0 } }, finalCurve: { kind: 'topAdd', lump } });
+    const format = (lump: boolean): GradebookRules => ({ sections: [{ name: 'Tests', weight: 100, combine: 'percentages' }], assignments: { t1: { section: 'Tests', missingAs: 0 } }, finalCurve: { kind: 'topAdd', lump } });
     for (const lump of [false, true]) expect(buildGradebook(book, format(lump), [{ name: 'a1', entries: a1 }, { name: 'a2', entries: a2 }], (_c, id) => id === '01').students.map(s => s.final)).toEqual([100, 0, 0]);
   });
 });

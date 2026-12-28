@@ -1,0 +1,92 @@
+// How a course's scores count: contents of <course>/gradebook_rules.json, shared by every class in the course.
+// Final grade = each section's percentage times its weight. Total points grading is one section at 100%, added up by points.
+// Also holds what the teacher decided for one student's assignment. It never changes scores; gradebook.csv stays the record of what happened.
+import { curveProblem, type Curve } from './curve';
+
+export type Combine = 'percentages' | 'points'; // average each assignment's percentage, or points earned out of points possible
+export interface Section { name: string; weight: number; combine: Combine; dropLowest?: number } // dropLowest: how many of each student's lowest scores to leave out
+export interface AssignmentRule { section: string; missingAs?: number; latePenalty?: number; curve?: Curve } // missingAs: percent that missing work counts as; left out means it doesn't count. latePenalty: percentage points taken off late work
+export type Choice = { dropped: true } | { grade: number }; // grade: a percent that replaces the one worked out
+export type Choices = Record<string, Record<string, Choice>>; // by student ID, which is unique in a course, then assignment
+export interface GradebookRules { sections: Section[]; assignments: Record<string, AssignmentRule>; finalCurve?: Curve; students?: Choices }
+
+const ALL_WORK: Section = { name: 'All work', weight: 100, combine: 'points' };
+export const totalPoints = (assignments: string[], old?: GradebookRules | null): GradebookRules => ({ ...old, sections: [{ ...ALL_WORK }], assignments: Object.fromEntries(assignments.map(a => [a, { ...old?.assignments[a], section: ALL_WORK.name }])) });
+export const isTotalPoints = (f: GradebookRules): boolean => f.sections.length === 1 && f.sections[0].combine === 'points';
+
+// The first thing wrong with a format, in words for the teacher, or null.
+// What's wrong with a format, and where: a section by its position, or an assignment. `missing` means not filled in yet, rather than wrong.
+export interface FormatProblem { message: string; missing?: boolean; section?: number; field?: 'name' | 'weight' | 'total' | 'dropLowest'; assignment?: string }
+export function formatProblems(f: GradebookRules): FormatProblem[] {
+  if (!f.sections.length) return [{ message: 'Add at least one section.', missing: true }];
+  const out: FormatProblem[] = [], seen = new Set<string>();
+  f.sections.forEach((s, section) => {
+    const name = s.name.trim();
+    if (!name) out.push({ section, field: 'name', missing: true, message: 'Every section needs a name.' });
+    else if (seen.has(name.toLowerCase())) out.push({ section, field: 'name', message: `Two sections are named ${name}.` });
+    seen.add(name.toLowerCase());
+    if (!Number.isFinite(s.weight) || s.weight <= 0) out.push({ section, field: 'weight', message: `${name || 'Every section'} needs a weight above 0.` });
+    if (s.dropLowest !== undefined && !(Number.isInteger(s.dropLowest) && s.dropLowest > 0)) out.push({ section, field: 'dropLowest', message: 'Use a whole number, or leave it blank.' });
+  });
+  const total = f.sections.reduce((sum, s) => sum + s.weight, 0);
+  if (!out.some(p => p.field === 'weight') && Math.abs(total - 100) > 0.011) out.push({ field: 'total', message: `Weights add up to ${Math.round(total * 100) / 100}%, not 100%.` }); // lets three sections at 33.33 through
+  for (const [assignment, a] of Object.entries(f.assignments)) if (!f.sections.some(s => s.name === a.section)) out.push({ assignment, missing: true, message: `Pick a section for ${assignment}.` });
+  return out;
+}
+export const formatProblem = (f: GradebookRules): string | null => formatProblems(f)[0]?.message ?? null;
+// Assignments in name order (hw2 before hw10), or grouped by section in the order of the sections. Ones without a section go last.
+export function sortAssignments(names: string[], f: GradebookRules | null, by: 'name' | 'section'): string[] {
+  const place = (a: string) => { const i = f ? f.sections.findIndex(s => s.name === f.assignments[a]?.section) : -1; return i < 0 ? Infinity : i; };
+  return [...names].sort((a, b) => (by === 'section' && place(a) !== place(b) ? place(a) - place(b) : a.localeCompare(b, 'en', { numeric: true })));
+}
+export const validPercent = (n: unknown): boolean => typeof n === 'number' && n >= 0 && n <= 100;
+const validChoice = (c: Choice): boolean => !!c && typeof c === 'object' && Object.keys(c).length === 1 && ('dropped' in c ? c.dropped === true : Number.isFinite(c.grade) && c.grade >= 0);
+const validCurve = (c: Curve | undefined): boolean => c === undefined || !!c && !curveProblem(c);
+export function validateRules(doc: unknown): GradebookRules {
+  const d = doc as GradebookRules | null;
+  const isSection = (s: Section) => !!s && typeof s.name === 'string' && typeof s.weight === 'number' && (s.combine === 'percentages' || s.combine === 'points');
+  if (!d || !Array.isArray(d.sections) || !d.sections.every(isSection) || !d.assignments || typeof d.assignments !== 'object' || !Object.values(d.assignments).every(a => typeof a?.section === 'string' && [a.missingAs, a.latePenalty].every(n => n === undefined || validPercent(n)) && validCurve(a.curve)) || !validCurve(d.finalCurve))
+    throw new Error('Invalid gradebook rules: expected { sections: [{ name, weight, combine }], assignments: { name: { section, missingAs?, latePenalty?, curve? } }, finalCurve?, students? }.');
+  for (const [id, choices] of Object.entries(d.students ?? {})) for (const [a, c] of Object.entries(choices)) if (!d.assignments[a] || !validChoice(c)) throw new Error(`Invalid gradebook rules: the entry for student ${id} and ${a}.`);
+  const problem = formatProblem(d); if (problem) throw new Error(`Invalid gradebook rules: ${problem}`);
+  return d;
+}
+
+// Without a choice to make, a new assignment goes in the only section.
+export function withAssignment(f: GradebookRules, assignment: string, section?: string, rest: Omit<AssignmentRule, 'section'> = {}): GradebookRules {
+  const name = f.sections.length === 1 ? f.sections[0].name : section;
+  if (!name || !f.sections.some(s => s.name === name)) throw new Error(`Pick a section for ${assignment}: ${f.sections.map(s => s.name).join(', ')}.`);
+  return { ...f, assignments: { ...f.assignments, [assignment]: { ...rest, section: name } } };
+}
+export function withoutAssignment(f: GradebookRules, assignment: string): GradebookRules {
+  const { [assignment]: _, ...assignments } = f.assignments; return withoutChoices({ ...f, assignments }, (_id, a) => a === assignment);
+}
+export function renameInRules(f: GradebookRules, from: string, to: string): GradebookRules {
+  const name = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).map(([a, x]) => [a === from ? to : a, x]));
+  return { ...f, assignments: name(f.assignments), ...(f.students && { students: Object.fromEntries(Object.entries(f.students).map(([id, c]) => [id, name(c)])) }) };
+}
+// choice: null goes back to the grade that's worked out.
+export function setChoice(f: GradebookRules, student_id: string, assignment: string, choice: Choice | null): GradebookRules {
+  if (!f.assignments[assignment]) throw new Error(`Pick a section for ${assignment} first.`);
+  if (!choice) return withoutChoices(f, (id, a) => id === student_id && a === assignment);
+  if (!validChoice(choice)) throw new Error('Use a grade like 85 or 92.5.');
+  return { ...f, students: { ...f.students, [student_id]: { ...f.students?.[student_id], [assignment]: choice } } };
+}
+// The choices that match, and the rules without them.
+export function pickChoices(f: GradebookRules | null, matches: (student_id: string, assignment: string) => boolean): Choices {
+  return Object.fromEntries(Object.entries(f?.students ?? {}).map(([id, all]) => [id, Object.fromEntries(Object.entries(all).filter(([a]) => matches(id, a)))]).filter(([, all]) => Object.keys(all).length));
+}
+export function withoutChoices(f: GradebookRules, matches: (student_id: string, assignment: string) => boolean): GradebookRules {
+  const { students: _, ...rest } = f, students = pickChoices(f, (id, a) => !matches(id, a)); return Object.keys(students).length ? { ...rest, students } : rest;
+}
+// Puts back what pickChoices() took out, for assignments the course still has.
+export function withChoices(f: GradebookRules, choices: Choices): GradebookRules {
+  return Object.entries(choices).reduce((all, [id, c]) => Object.entries(c).reduce((x, [a, choice]) => x.assignments[a] ? setChoice(x, id, a, choice) : x, all), f);
+}
+// assignment: null for the curve on final grades. curve: null removes it.
+export function setCurve(f: GradebookRules, assignment: string | null, curve: Curve | null): GradebookRules {
+  const problem = curve && curveProblem(curve); if (problem) throw new Error(problem);
+  if (assignment === null) { const { finalCurve: _, ...rest } = f; return curve ? { ...rest, finalCurve: curve } : rest; }
+  if (!f.assignments[assignment]) throw new Error(`Pick a section for ${assignment} first.`);
+  const { curve: _, ...rule } = f.assignments[assignment]; return { ...f, assignments: { ...f.assignments, [assignment]: curve ? { ...rule, curve } : rule } };
+}

@@ -47,9 +47,20 @@ async function run(w) {
     await api('marked:write', 'Math 101', 'Homework 1', 'Period 1', '001'); assert(fs.existsSync(at('assignments', 'Homework 1', 'Period 1', 'marked', '001_marked.pdf')));
     const view = await api('gradebook:read', 'Math 101'); assert.equal(view.students[0].final, 75); assert.equal(view.students[1].scores['Homework 1'].status, 'Missing');
   });
+  await step('late, dropped and edited grades', async () => {
+    const bob = async () => (await api('gradebook:read', 'Math 101')).students[1], cells = id => grades().split(/\r?\n/).find(l => l.includes(`"${id}"`)).split(',').slice(-3).join();
+    assert.match(grades(), /"q_Homework 1_q1_5pts","q_Homework 1_q2_5pts","Homework 1_total_10pts"/); assert.equal(cells('001'), '"yes","",""');
+    assert.equal(await api('late:missing', 'Math 101', 'Homework 1', true), 1); assert.equal(cells('002'), '"no","yes",""');
+    await api('score:set', 'Math 101', 'Homework 1', 'Period 1', '002', true, { grade: 60 }); assert.equal((await bob()).final, 60);
+    await api('score:set', 'Math 101', 'Homework 1', 'Period 1', '002', false, { dropped: true }); assert.equal((await bob()).final, null); assert.equal(cells('002'), '"no","",""');
+  });
   await step('rename, delete and restore', async () => {
     await api('class:rename', 'Math 101', 'Period 1', 'Block A'); await api('assignment:rename', 'Math 101', 'Homework 1', 'HW 1'); await api('assignment:delete', 'Math 101', 'HW 1');
-    const [entry] = await api('trash:list'); await api('trash:restore', entry); assert.equal((await api('gradebook:read', 'Math 101')).students[0].final, 75);
+    const [entry] = await api('trash:list'); await api('trash:restore', entry); const { students } = await api('gradebook:read', 'Math 101'); assert.equal(students[0].final, 75); assert.equal(students[1].scores['HW 1'].dropped, 'teacher');
+  });
+  await step('a course from an older version says so', async () => {
+    const old = path.join(home, 'GradingDesk', 'Old'); fs.mkdirSync(path.join(old, 'assignments'), { recursive: true }); fs.writeFileSync(path.join(old, 'grade_format.json'), '{}'); fs.writeFileSync(path.join(old, 'gradebook.csv'), 'class,student_id,name\n');
+    for (const channel of ['course:rules', 'gradebook:refresh', 'gradebook:read']) assert.match((await call(channel, 'Old')).error, /older version of GradingDesk/); await api('course:delete', 'Old');
   });
   if (process.platform === 'win32') await step('gradebook open in Excel: says so, loses nothing, then saves', async () => {
     const before = grades(), release = await hold(at('gradebook.csv')), r = await call('grade:save', 'Math 101', 'HW 1', 'Block A', '001', { q1: '5', q2: '5' });
