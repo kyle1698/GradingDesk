@@ -28,7 +28,7 @@ export function ScoreDialog({ s, a, onSave, onClose }: { s: StudentGrades; a: As
           <option value="worked">{worked === null ? 'Not counted yet' : pct(worked)} (default)</option><option value="grade" disabled={!canSet}>A grade I set</option><option value="dropped">Dropped</option></select>
         {as === 'grade' && <label><input autoFocus className={`weight ${bad(wrong) || (grade.trim() ? '' : 'needs')}`} inputMode="decimal" aria-label="Grade" value={grade} onChange={e => setGrade(e.target.value)} /> %</label>}</div>
         <Why text={wrong && 'Use a number like 85 or 92.5'} />
-        <div className="hint">{!a.section ? `Pick a section for ${a.name} in Grade settings first.` : as === 'grade' ? 'Used exactly as typed: no curve or late penalty on top.' : as === 'dropped' ? "Doesn't count toward the final grade at all. The score stays in the gradebook, so you can undo this." : score.dropped === 'lowest' ? `Left out right now, as one of the lowest in ${a.section}.` : !canSet ? 'You can set a grade once the key has points.' : ''}</div></td></tr>
+        <div className="hint">{!a.section ? `Pick a section for ${a.name} in Grade settings first.` : as === 'grade' ? 'Used exactly as typed: no curve or late penalty on top.' : as === 'dropped' ? "Points don't count towards the final total." : score.dropped === 'lowest' ? `Left out right now, as one of the lowest in ${a.section}.` : !canSet ? 'You can set a grade once the key has points.' : ''}</div></td></tr>
     </tbody></table>
     <footer><Why text={error} /><span className="hint">Only for this student.</span><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={busy || as === 'grade' && typed === null}>Save</button></footer>
   </form></Modal>;
