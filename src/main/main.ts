@@ -16,7 +16,7 @@ import type { AnswerKey, ManifestEntry } from '../core/types';
 import { boxesOf, validateAnswerKey, validateBoxes, withBoxes } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
-import { needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
+import { needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, sharedByAll, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
 import { questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
 import { isLocked, lockedMessage } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
@@ -269,7 +269,7 @@ handle('assignment:create', async (course: string, name: string, section?: strin
   assertName(name); await assertDir(courseDir(course), 'Course');
   await assertUniqueDir(path.join(courseDir(course), 'assignments'), name, 'Assignment');
   const book = await loadBook(course); // before mkdir: a folder without gradebook columns breaks every later load
-  const rules = withAssignment(await readRules(course), name, section);
+  const old = await readRules(course), rules = withAssignment(old, name, section, sharedByAll(old));
   addAssignment(book, name, [], { maxPoints: {} });
   await fs.mkdir(assignmentDir(course, name), { recursive: true });
   try { await saveBook(course, book); } catch (e) { await fs.rmdir(assignmentDir(course, name)); throw e; }

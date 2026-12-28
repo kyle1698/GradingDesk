@@ -69,6 +69,11 @@ export function withAssignment(f: GradebookRules, assignment: string, section?: 
   if (!name || !f.sections.some(s => s.name === name)) throw new Error(`Pick a section for ${assignment}: ${f.sections.map(s => s.name).join(', ')}.`);
   return { ...f, assignments: { ...f.assignments, [assignment]: { ...rest, section: name } } };
 }
+// What a new assignment starts with: the missing rule and late penalty, each only if every assignment has the same one. That's when Grade settings shows it as one value for all.
+export function sharedByAll(f: GradebookRules): Pick<AssignmentRule, 'missingAs' | 'latePenalty'> {
+  const all = Object.values(f.assignments), same = (k: 'missingAs' | 'latePenalty') => all[0]?.[k] !== undefined && all.every(a => a[k] === all[0][k]) ? { [k]: all[0][k] } : {};
+  return { ...same('missingAs'), ...same('latePenalty') };
+}
 export function withoutAssignment(f: GradebookRules, assignment: string): GradebookRules {
   const { [assignment]: _, ...assignments } = f.assignments; return withoutChoices({ ...f, assignments }, (_id, a) => a === assignment);
 }

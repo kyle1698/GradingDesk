@@ -69,7 +69,7 @@ export function GradeFormatDialog({ course, isNew, taken, format, assignments, o
       {mode === 'points' && <div className="bar-row"><label>Drop each student's lowest <input aria-label="Drop lowest" className={`weight ${mark(0, 'dropLowest')}`} inputMode="numeric" placeholder="0" value={dropAll} onChange={e => setDropAll(e.target.value)} /> score(s)</label><Why text={wrongAt(0, 'dropLowest')} /></div>}
       {mode && assignments.length > 0 && <>
         <h4>Assignments</h4>
-        <div className="bar-row"><span>For every assignment:</span>{forAll('Missing work counts as', missing, setMissing)}{forAll('Late work loses', penalty, setPenalty)}<span className="hint">Blank missing work isn't counted. Late 10% turns 80% into 70%.</span></div>
+        <div className="bar-row"><span>For every assignment:</span>{forAll('Missing work counts as', missing, setMissing)}{forAll('Late work loses', penalty, setPenalty)}<span className="hint">Blank missing work isn't counted. Late 10% turns 80% into 70%. New assignments start with these too, unless they're mixed.</span></div>
         <table><thead><tr><th>Assignment</th>{sectioned && <th>Section</th>}<th>Missing counts as</th><th>Late loses</th><th>Assignment curve</th></tr></thead>
           <tbody>{assignments.map(a => <tr key={a}><td>{a}</td>
             {sectioned && <td><select aria-label={`Section for ${a}`} className={next?.assignment === a ? 'needs' : ''} value={rows.some(r => r.key === picked[a]) ? picked[a] : ''} onChange={e => setPicked(p => ({ ...p, [a]: Number(e.target.value) }))}>

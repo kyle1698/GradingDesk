@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatProblem, formatProblems, FORMAT_VERSION, isTotalPoints, needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, withChoices, withoutChoices, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
+import { formatProblem, formatProblems, FORMAT_VERSION, isTotalPoints, needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, sharedByAll, setCurve, withChoices, withoutChoices, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
 
 const weighted: GradebookRules = { sections: [{ name: 'Homework', weight: 40, combine: 'percentages' }, { name: 'Tests', weight: 60, combine: 'points' }], assignments: { hw1: { section: 'Homework' } } };
 const weights = (...w: number[]) => formatProblem({ sections: w.map((weight, i) => ({ name: `s${i}`, weight, combine: 'points' })), assignments: {} });
@@ -55,4 +55,8 @@ it('checks drop lowest and the late penalty', () => {
 it('the file says which format it is, and a newer one is recognized', () => {
   const file = JSON.parse(JSON.stringify(rulesToFile(weighted))); expect(Object.keys(file)[0]).toBe('version'); expect(file.version).toBe(FORMAT_VERSION); expect(rulesFromFile(file)).toEqual(weighted);
   expect([FORMAT_VERSION, '0.2.9'].map(needsRelease)).toEqual([null, null]); expect(['0.3.1', '0.10.0', '1.0.0'].map(needsRelease)).toEqual(['0.3.1', '0.10.0', '1.0.0']); for (const bad of ['2', '0.3', '']) expect(() => needsRelease(bad)).toThrow(/version/);
+});
+it('a new assignment starts with the values all the others share', () => {
+  const f = (...rules: object[]) => sharedByAll({ ...weighted, assignments: Object.fromEntries(rules.map((r, i) => [`a${i}`, { section: 'Homework', ...r }])) }), both = { missingAs: 0, latePenalty: 10 };
+  expect(f(both)).toEqual(both); expect(f(both, both)).toEqual(both); expect(f(both, { ...both, latePenalty: 20 })).toEqual({ missingAs: 0 }); expect(f(both, {})).toEqual({}); expect(f({}, both)).toEqual({}); expect(f({}, {})).toEqual({}); expect(f()).toEqual({});
 });
