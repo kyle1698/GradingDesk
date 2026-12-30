@@ -16,7 +16,8 @@ import type { AnswerKey, ManifestEntry } from '../core/types';
 import { boxesOf, validateAnswerKey, validateBoxes, withBoxes } from '../core/answerKey';
 import { buildGradebook } from '../core/finalGrades';
 import type { Curve } from '../core/curve';
-import { needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, sharedByAll, validateRules, withAssignment, withChoices, withoutAssignment, withoutChoices, type Choice, type GradebookRules } from '../core/gradebookRules';
+import { needsRelease, pickChoices, pickDue, renameClassInRules, renameInRules, rulesFromFile, rulesToFile, setChoice, setCurve, setDue, sharedByAll, validateRules, withAssignment, withChoices, withDue, withoutAssignment, withoutChoices, withoutDue, type Choice, type GradebookRules } from '../core/gradebookRules';
+import { applyLateEntry, trackLate, type LateEntry } from '../core/lateHistory';
 import { questionsWithoutBox, questionsWithoutPoints } from '../core/regions';
 import { isLocked, lockedMessage } from '../core/support';
 import { usableWindowState, type WindowState } from '../core/windowState';
@@ -29,6 +30,18 @@ const suggestedRoot = () => path.join(app.getPath('documents'), 'GradingDesk');
 let currentRoot = hiddenRoot();
 const root = () => currentRoot;
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+type StoredLateEntry = LateEntry & { root: string };
+const LATE_HISTORY_LIMIT = 50; // per course, in memory only; a bulk class action is one entry
+let latePast: StoredLateEntry[] = [], lateFuture: StoredLateEntry[] = [];
+function resetLateHistory(course?: string) {
+  latePast = course ? latePast.filter(e => e.course !== course) : []; lateFuture = course ? lateFuture.filter(e => e.course !== course) : [];
+}
+function rememberLate(entry: LateEntry | null) {
+  if (!entry) return;
+  const same = (e: StoredLateEntry) => e.root === root() && e.course === entry.course;
+  const others = latePast.filter(e => !same(e)), mine = [...latePast.filter(same), { ...entry, root: root() }].slice(-LATE_HISTORY_LIMIT);
+  latePast = [...others, ...mine]; lateFuture = lateFuture.filter(e => !same(e));
+}
 const courseDir = (course: string) => path.join(root(), course);
 const assignmentDir = (course: string, assignment: string) => path.join(root(), course, 'assignments', assignment);
 const manifestFile = (course: string, className: string) => path.join(root(), course, 'manifests', `${className}.csv`);
@@ -79,7 +92,7 @@ async function loadSettings(): Promise<Settings> {
 async function useWorkspace(p: string) {
   if (!existsSync(p)) throw new Error(`Workspace folder does not exist: ${p}`);
   const s = await loadSettings(), last = (await listDirs(currentRoot)).length ? [currentRoot] : []; // so the one being left can be found again
-  currentRoot = p;
+  currentRoot = p; resetLateHistory();
   await atomicWrite(settingsFile(), JSON.stringify({ ...s, workspace: p, recents: pruneRecents(updateRecents(last.reduce((all, x) => updateRecents(all, x), s.recents ?? []), p), existsSync) }, null, 2));
   return p;
 }
@@ -248,19 +261,20 @@ handle('course:create', async (name: string, rules: GradebookRules) => {
   await saveRules(name, rules); await saveBook(name, emptyBook());
 });
 handle('course:rules', readRules);
-handle('course:set-rules', async (course: string, rules: GradebookRules) => { // the choices for single students aren't part of the dialog, so they stay as they are
+handle('course:set-rules', async (course: string, rules: GradebookRules) => { // student choices and due dates aren't part of the dialog, so they stay as they are
   await assertDir(courseDir(course), 'Course');
-  const onDisk = await listDirs(path.join(courseDir(course), 'assignments')), missing = onDisk.filter(a => !rules.assignments[a]), { students } = await readRules(course);
+  const onDisk = await listDirs(path.join(courseDir(course), 'assignments')), missing = onDisk.filter(a => !rules.assignments[a]), old = await readRules(course), { students } = old;
   if (missing.length) throw new Error(`Pick a section for ${missing.join(', ')}.`);
-  await saveRules(course, { ...rules, ...(students && { students }) });
+  const assignments = Object.fromEntries(Object.entries(rules.assignments).map(([a, r]) => [a, old.assignments[a]?.due ? { ...r, due: old.assignments[a].due } : r]));
+  await saveRules(course, { ...rules, assignments, ...(students && { students }) });
 });
 handle('course:rename', async (course: string, newName: string) => {
   assertName(newName); await assertUniqueDir(root(), newName, 'Course');
-  await rename(courseDir(course), courseDir(newName));
+  await rename(courseDir(course), courseDir(newName)); resetLateHistory(course);
 });
 handle('course:delete', async (course: string) => {
   const dest = trashPath(root(), course, new Date().toISOString());
-  await fs.mkdir(path.dirname(dest), { recursive: true }); await rename(courseDir(course), dest);
+  await fs.mkdir(path.dirname(dest), { recursive: true }); await rename(courseDir(course), dest); resetLateHistory(course);
 });
 
 // Assignments
@@ -273,7 +287,7 @@ handle('assignment:create', async (course: string, name: string, section?: strin
   addAssignment(book, name, [], { maxPoints: {} });
   await fs.mkdir(assignmentDir(course, name), { recursive: true });
   try { await saveBook(course, book); } catch (e) { await fs.rmdir(assignmentDir(course, name)); throw e; }
-  await saveRules(course, rules);
+  await saveRules(course, rules); resetLateHistory(course);
 });
 handle('assignment:read', async (course: string, assignment: string) => {
   const base = assignmentDir(course, assignment); await assertDir(base, 'Assignment');
@@ -288,44 +302,49 @@ handle('assignment:rename', async (course: string, assignment: string, newName: 
     await saveRules(course, renameInRules(rules, assignment, newName));
     await saveBook(course, book);
   } catch (e) { await rename(assignmentDir(course, newName), assignmentDir(course, assignment)); await saveRules(course, rules); throw e; }
+  resetLateHistory(course);
 });
 handle('assignment:delete', async (course: string, assignment: string) => {
   const { book, segment } = removeAssignment(await loadBook(course), assignment), rules = await readRules(course);
   const dest = trashPath(root(), assignment, new Date().toISOString());
   await atomicWrite(path.join(dest, 'gradebook-segment.json'), JSON.stringify({ course, assignment, segment, rule: rules.assignments[assignment], choices: pickChoices(rules, (_id, a) => a === assignment) }, null, 2));
   await rename(assignmentDir(course, assignment), path.join(dest, 'folder'));
-  await saveBook(course, book); await saveRules(course, withoutAssignment(rules, assignment));
+  await saveBook(course, book); await saveRules(course, withoutAssignment(rules, assignment)); resetLateHistory(course);
 });
 handle('assignment:linked', async (course: string, assignment: string) => {
   // gradedCount: students with any points, i.e. what unlinking would lose. done/total: students fully graded, out of those given the assignment.
   // toMark: students who haven't turned it in and aren't marked late.
-  const book = await loadBook(course); const questions = book.defs[assignment]?.questions ?? []; const out = [];
+  const book = await loadBook(course), rules = await readRules(course); const questions = book.defs[assignment]?.questions ?? []; const out = [];
   for (const name of (await listDirs(assignmentDir(course, assignment))).sort()) {
     if (!existsSync(manifestFile(course, name))) continue;
     const { entries } = await readManifest(course, name);
     const segs = new Map(book.rows.filter(r => r.class === name).map(r => [r.student_id, r.segments[assignment]]));
     const given = entries.filter(e => segs.get(e.student_id)?.present), theirs = given.map(e => segs.get(e.student_id)!);
     const done = questions.length ? given.filter(e => !segs.get(e.student_id)?.recheck.length && gradedQuestions(segs.get(e.student_id), questions) === questions.length).length : 0;
-    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length, toMark: theirs.filter(s => isMissing(s) && !s.late).length, late: theirs.filter(s => s.late).length, recheck: [...segs.values()].filter(s => s?.recheck.length).map(s => s.recheck) });
+    out.push({ name, gradedCount: gradedCount(book, assignment, name), done, total: given.length, toMark: theirs.filter(s => isMissing(s) && !s.late).length, late: theirs.filter(s => s.late).length, recheck: [...segs.values()].filter(s => s?.recheck.length).map(s => s.recheck), due: rules.assignments[assignment]?.due?.[name] ?? null });
   }
   return out;
+});
+handle('due:set', async (course: string, assignment: string, className: string, date: string | null) => {
+  await assertDir(path.join(assignmentDir(course, assignment), className), 'Linked class folder');
+  await saveRules(course, setDue(await readRules(course), assignment, className, date));
 });
 handle('assignment:link', async (course: string, assignment: string, className: string) => {
   await assertDir(manifestFile(course, className), `Class list for ${className}`);
   await assertDir(assignmentDir(course, assignment), 'Assignment');
   const book = linkClass(await loadBook(course), assignment, className, (await readManifest(course, className)).entries);
   await fs.mkdir(path.join(assignmentDir(course, assignment), className), { recursive: true });
-  await saveBook(course, book);
+  await saveBook(course, book); resetLateHistory(course);
 });
 handle('assignment:unlink', async (course: string, assignment: string, className: string) => {
-  const book = await loadBook(course), rules = await readRules(course), gone = new Set(book.rows.filter(r => r.class === className).map(r => r.student_id)), theirs = (id: string, a: string) => a === assignment && gone.has(id), choices = pickChoices(rules, theirs);
+  const book = await loadBook(course), rules = await readRules(course), gone = new Set(book.rows.filter(r => r.class === className).map(r => r.student_id)), theirs = (id: string, a: string) => a === assignment && gone.has(id), choices = pickChoices(rules, theirs), due = rules.assignments[assignment]?.due?.[className] ?? null;
   const grades = book.rows.filter(r => r.class === className && hasPoints(r.segments[assignment])).map(r => ({ student_id: r.student_id, name: r.name, ...r.segments[assignment] }));
   for (const r of book.rows) if (r.class === className) delete r.segments[assignment];
   const dir = path.join(assignmentDir(course, assignment), className);
   const dest = trashPath(root(), `${assignment}-${className}`, new Date().toISOString());
-  if (grades.length || Object.keys(choices).length) await atomicWrite(path.join(dest, 'removed-grades.json'), JSON.stringify({ course, assignment, className, grades, choices }, null, 2));
+  if (grades.length || Object.keys(choices).length || due) await atomicWrite(path.join(dest, 'removed-grades.json'), JSON.stringify({ course, assignment, className, grades, choices, due }, null, 2));
   if (existsSync(dir)) { await fs.mkdir(dest, { recursive: true }); await rename(dir, path.join(dest, 'pdfs')); }
-  await saveBook(course, book); await saveRules(course, withoutChoices(rules, theirs));
+  await saveBook(course, book); await saveRules(course, withoutChoices(setDue(rules, assignment, className, null), theirs)); resetLateHistory(course);
 });
 
 // Key: key.pdf, the boxes in key.json, and the questions and max points in the gradebook
@@ -377,28 +396,28 @@ handle('class:create', async (course: string, name: string, csvText?: string) =>
     await assertOneClassEach(course, name, entries);
     await saveBook(course, applyManifestReplace(book, name, [], entries, linkedTo(course, book, name)).book); // before the list, like manifest:replace
   }
-  await atomicWrite(manifestFile(course, name), manifestToCsv(entries));
+  await atomicWrite(manifestFile(course, name), manifestToCsv(entries)); resetLateHistory(course);
 });
 handle('class:rename', async (course: string, oldName: string, newName: string) => {
   assertName(newName);
-  const book = await loadBook(course);
+  const book = await loadBook(course), rules = await readRules(course), newRules = renameClassInRules(rules, oldName, newName);
   const targets = classRenameTargets(await listDirs(path.join(courseDir(course), 'assignments')), oldName, newName);
   const collisions = findCollisions(targets, new Set(targets.map(t => t.to).filter(to => existsSync(path.join(courseDir(course), to)))));
   if (collisions.length) throw new Error(`Rename target already exists: ${collisions[0]}`);
   for (const t of targets) { const from = path.join(courseDir(course), t.from); if (existsSync(from)) await rename(from, path.join(courseDir(course), t.to)); }
   for (const r of book.rows) if (r.class === oldName) r.class = newName;
-  await saveBook(course, book);
+  await saveBook(course, book); if (newRules !== rules) await saveRules(course, newRules); resetLateHistory(course);
 });
 handle('class:delete', async (course: string, className: string) => {
   const { book, rows } = extractClassRows(await loadBook(course), className), rules = await readRules(course), gone = new Set(rows.map(r => r.student_id)), theirs = (id: string) => gone.has(id);
   const dest = trashPath(root(), className, new Date().toISOString());
-  await atomicWrite(path.join(dest, 'gradebook-rows.json'), JSON.stringify({ course, className, rows, choices: pickChoices(rules, theirs) }, null, 2));
+  await atomicWrite(path.join(dest, 'gradebook-rows.json'), JSON.stringify({ course, className, rows, choices: pickChoices(rules, theirs), due: pickDue(rules, className) }, null, 2));
   if (existsSync(manifestFile(course, className))) await rename(manifestFile(course, className), path.join(dest, 'manifest.csv'));
   for (const a of await listDirs(path.join(courseDir(course), 'assignments'))) {
     const folder = path.join(assignmentDir(course, a), className);
     if (existsSync(folder)) await rename(folder, path.join(dest, a));
   }
-  await saveBook(course, book); await saveRules(course, withoutChoices(rules, theirs));
+  await saveBook(course, book); await saveRules(course, withoutChoices(withoutDue(rules, className), theirs)); resetLateHistory(course);
 });
 handle('manifest:read', readManifest);
 handle('course:shared-ids', async (course: string) => sharedIds(await readClasses(course))); // from before imports were checked, or files edited by hand
@@ -411,7 +430,7 @@ handle('manifest:replace', async (course: string, className: string, csvText: st
   const { entries } = parseImport(csvText); await assertOneClassEach(course, className, entries);
   const old = await loadBook(course), { book } = applyManifestReplace(old, className, (await readManifest(course, className)).entries, entries, linkedTo(course, old, className));
   await saveBook(course, book); // first: it's the one likely to be open in Excel, and then nothing has changed
-  await atomicWrite(manifestFile(course, className), manifestToCsv(entries));
+  await atomicWrite(manifestFile(course, className), manifestToCsv(entries)); resetLateHistory(course);
 });
 handle('fs:read-text', (file: string) => fs.readFile(file, 'utf8'));
 
@@ -436,12 +455,36 @@ handle('course:set-curve', async (course: string, assignment: string | null, cur
 handle('score:set', async (course: string, assignment: string, className: string, student_id: string, late: boolean, choice: Choice | null) => {
   const book = await loadBook(course), was = book.rows.find(r => r.class === className && r.student_id === student_id)?.segments[assignment]?.late, rules = await readRules(course), old = rules.students?.[student_id]?.[assignment] ?? null;
   const newRules = JSON.stringify(old) === JSON.stringify(choice) ? null : setChoice(rules, student_id, assignment, choice); // checks it before anything is saved
-  if (was !== late) await saveBook(course, setLate(book, assignment, className, student_id, late));
+  if (was !== late) {
+    const entry = trackLate(book, { course, assignment, className, label: `Late flag for ${className}/${student_id}` }, () => { setLate(book, assignment, className, student_id, late); });
+    await saveBook(course, book); rememberLate(entry); // only the late flag is undoable; a score choice is left alone
+  }
   if (newRules) await saveRules(course, newRules);
 });
-handle('late:set', async (course: string, assignment: string, className: string, student_id: string, late: boolean) => saveBook(course, setLate(await loadBook(course), assignment, className, student_id, late)));
-handle('late:mark-missing', async (course: string, assignment: string) => { const book = await loadBook(course); markMissingLate(book, assignment); await saveBook(course, book); });
-handle('late:clear', async (course: string, assignment: string) => { const book = await loadBook(course); clearLate(book, assignment); await saveBook(course, book); });
+handle('late:set', async (course: string, assignment: string, className: string, student_id: string, late: boolean) => {
+  const book = await loadBook(course), entry = trackLate(book, { course, assignment, className, label: `Late flag for ${className}/${student_id}` }, () => { setLate(book, assignment, className, student_id, late); });
+  await saveBook(course, book); rememberLate(entry);
+});
+handle('late:mark-missing', async (course: string, assignment: string, className: string) => {
+  const book = await loadBook(course), entry = trackLate(book, { course, assignment, className, label: `Mark missing in ${className} as late` }, () => { markMissingLate(book, assignment, className); });
+  await saveBook(course, book); rememberLate(entry);
+});
+handle('late:clear', async (course: string, assignment: string, className: string) => {
+  const book = await loadBook(course), entry = trackLate(book, { course, assignment, className, label: `Clear late tags in ${className}` }, () => { clearLate(book, assignment, className); });
+  await saveBook(course, book); rememberLate(entry);
+});
+async function moveLateHistory(course: string, direction: 'undo' | 'redo') {
+  const from = direction === 'undo' ? latePast : lateFuture; let index = -1;
+  for (let i = from.length - 1; i >= 0; i--) if (from[i].root === root() && from[i].course === course) { index = i; break; }
+  if (index < 0) return null;
+  const entry = from[index], book = await loadBook(course);
+  applyLateEntry(book, entry, direction); await saveBook(course, book); // stacks move only after the save succeeds
+  from.splice(index, 1); (direction === 'undo' ? lateFuture : latePast).push(entry);
+  return { message: `${direction === 'undo' ? 'Undid' : 'Redid'}: ${entry.label}`, course, assignment: entry.assignment, className: entry.className,
+    changes: entry.changes.map(c => ({ student_id: c.student_id, late: direction === 'undo' ? c.before : c.after })) };
+}
+handle('late:undo', (course: string) => moveLateHistory(course, 'undo'));
+handle('late:redo', (course: string) => moveLateHistory(course, 'redo'));
 handle('grade:list', async (course: string, assignment: string, className: string) => {
   const out: Record<string, Segment> = {};
   for (const r of (await loadBook(course)).rows) if (r.class === className && r.segments[assignment]) out[r.student_id] = r.segments[assignment];
@@ -590,7 +633,7 @@ handle('trash:restore', async (entry: string) => {
     await rename(path.join(src, 'folder'), dest); await saveBook(meta.course, book);
     const rules = await readRules(meta.course); // if its section is gone, the course asks for one
     if (rules.sections.length === 1 || rules.sections.some(s => s.name === meta.rule?.section)) await saveRules(meta.course, withChoices(withAssignment(rules, meta.assignment, meta.rule?.section, meta.rule), meta.choices));
-    await fs.rm(src, { recursive: true }); return meta.assignment;
+    await fs.rm(src, { recursive: true }); resetLateHistory(meta.course); return meta.assignment;
   }
   const rowsFile = path.join(src, 'gradebook-rows.json');
   if (existsSync(rowsFile)) {
@@ -602,8 +645,8 @@ handle('trash:restore', async (entry: string) => {
     for (const f of folders) await assertDir(assignmentDir(meta.course, f.assignment), `Cannot restore class: assignment '${f.assignment}'`); // recreating it would add a folder with no gradebook columns
     for (const f of folders) await rename(f.from, f.to);
     if (existsSync(path.join(src, 'manifest.csv'))) await rename(path.join(src, 'manifest.csv'), manifest);
-    await saveBook(meta.course, book); await saveRules(meta.course, withChoices(await readRules(meta.course), meta.choices));
-    await fs.rm(src, { recursive: true }); return meta.className;
+    await saveBook(meta.course, book); await saveRules(meta.course, withChoices(withDue(await readRules(meta.course), meta.className, meta.due ?? {}), meta.choices));
+    await fs.rm(src, { recursive: true }); resetLateHistory(meta.course); return meta.className;
   }
   if (!existsSync(path.join(src, 'manifests'))) throw new Error(`${entry} can't be restored automatically. Copy its files back by hand from ${src}.`);
   const name = entry.replace(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-/, '');

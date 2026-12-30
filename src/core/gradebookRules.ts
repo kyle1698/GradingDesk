@@ -5,10 +5,10 @@ import { curveProblem, type Curve } from './curve';
 
 // The release that last changed the format of a course's files, gradebook.csv included. Not the release that saved them,
 // or two releases with the same format would refuse each other's courses.
-export const FORMAT_VERSION = '0.3.0';
+export const FORMAT_VERSION = '0.4.0';
 export type Combine = 'percentages' | 'points'; // average each assignment's percentage, or points earned out of points possible
 export interface Section { name: string; weight: number; combine: Combine; dropLowest?: number } // dropLowest: how many of each student's lowest scores to leave out
-export interface AssignmentRule { section: string; missingAs?: number; latePenalty?: number; curve?: Curve } // missingAs: percent that missing work counts as; left out means it doesn't count. latePenalty: percentage points taken off late work
+export interface AssignmentRule { section: string; missingAs?: number; latePenalty?: number; curve?: Curve; due?: Record<string, string> } // due: class name -> YYYY-MM-DD; informational, not part of scoring. missingAs: percent that missing work counts as. latePenalty: percentage points taken off late work
 export type Choice = { dropped: true } | { grade: number }; // grade: a percent that replaces the one worked out
 export type Choices = Record<string, Record<string, Choice>>; // by student ID, which is unique in a course, then assignment
 export interface GradebookRules { sections: Section[]; assignments: Record<string, AssignmentRule>; finalCurve?: Curve; students?: Choices }
@@ -43,13 +43,20 @@ export function sortAssignments(names: string[], f: GradebookRules | null, by: '
   return [...names].sort((a, b) => (by === 'section' && place(a) !== place(b) ? place(a) - place(b) : a.localeCompare(b, 'en', { numeric: true })));
 }
 export const validPercent = (n: unknown): boolean => typeof n === 'number' && n >= 0 && n <= 100;
+export function validDueDate(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value); if (!m) return false;
+  const [year, month, day] = m.slice(1).map(Number), leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return month >= 1 && month <= 12 && day >= 1 && day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+const validDue = (due: unknown): boolean => due === undefined || !!due && typeof due === 'object' && !Array.isArray(due) && Object.entries(due).every(([name, date]) => !!name && validDueDate(date));
 const validChoice = (c: Choice): boolean => !!c && typeof c === 'object' && Object.keys(c).length === 1 && ('dropped' in c ? c.dropped === true : Number.isFinite(c.grade) && c.grade >= 0);
 const validCurve = (c: Curve | undefined): boolean => c === undefined || !!c && !curveProblem(c);
 export function validateRules(doc: unknown): GradebookRules {
   const d = doc as GradebookRules | null;
   const isSection = (s: Section) => !!s && typeof s.name === 'string' && typeof s.weight === 'number' && (s.combine === 'percentages' || s.combine === 'points');
-  if (!d || !Array.isArray(d.sections) || !d.sections.every(isSection) || !d.assignments || typeof d.assignments !== 'object' || !Object.values(d.assignments).every(a => typeof a?.section === 'string' && [a.missingAs, a.latePenalty].every(n => n === undefined || validPercent(n)) && validCurve(a.curve)) || !validCurve(d.finalCurve))
-    throw new Error('Invalid gradebook rules: expected { sections: [{ name, weight, combine }], assignments: { name: { section, missingAs?, latePenalty?, curve? } }, finalCurve?, students? }.');
+  if (!d || !Array.isArray(d.sections) || !d.sections.every(isSection) || !d.assignments || typeof d.assignments !== 'object' || !Object.values(d.assignments).every(a => typeof a?.section === 'string' && [a.missingAs, a.latePenalty].every(n => n === undefined || validPercent(n)) && validCurve(a.curve) && validDue(a.due)) || !validCurve(d.finalCurve))
+    throw new Error('Invalid gradebook rules: expected { sections: [{ name, weight, combine }], assignments: { name: { section, missingAs?, latePenalty?, curve?, due? } }, finalCurve?, students? }.');
   for (const [id, choices] of Object.entries(d.students ?? {})) for (const [a, c] of Object.entries(choices)) if (!d.assignments[a] || !validChoice(c)) throw new Error(`Invalid gradebook rules: the entry for student ${id} and ${a}.`);
   const problem = formatProblem(d); if (problem) throw new Error(`Invalid gradebook rules: ${problem}`);
   return d;
@@ -76,6 +83,37 @@ export function sharedByAll(f: GradebookRules): Pick<AssignmentRule, 'missingAs'
 }
 export function withoutAssignment(f: GradebookRules, assignment: string): GradebookRules {
   const { [assignment]: _, ...assignments } = f.assignments; return withoutChoices({ ...f, assignments }, (_id, a) => a === assignment);
+}
+// Due dates are course metadata, not scoring rules. date: null removes the class's date.
+export function setDue(f: GradebookRules, assignment: string, className: string, date: string | null): GradebookRules {
+  const rule = f.assignments[assignment]; if (!rule) throw new Error(`Unknown assignment: ${assignment}`);
+  if (!className) throw new Error('A due date needs a class.');
+  if (date !== null && !validDueDate(date)) throw new Error(`Use a real date like 2027-01-09, not ${JSON.stringify(date)}.`);
+  const { due: old, ...rest } = rule, due = { ...old };
+  if (date === null) delete due[className]; else due[className] = date;
+  return { ...f, assignments: { ...f.assignments, [assignment]: Object.keys(due).length ? { ...rest, due } : rest } };
+}
+export function pickDue(f: GradebookRules, className: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(f.assignments).flatMap(([a, r]) => r.due?.[className] === undefined ? [] : [[a, r.due[className]]]));
+}
+export function withoutDue(f: GradebookRules, className: string): GradebookRules {
+  if (!Object.values(f.assignments).some(r => r.due?.[className] !== undefined)) return f;
+  return { ...f, assignments: Object.fromEntries(Object.entries(f.assignments).map(([a, r]) => {
+    if (r.due?.[className] === undefined) return [a, r];
+    const { due: old, ...rest } = r, { [className]: _, ...due } = old!;
+    return [a, Object.keys(due).length ? { ...rest, due } : rest];
+  })) };
+}
+export function withDue(f: GradebookRules, className: string, dates: Record<string, string>): GradebookRules {
+  return Object.entries(dates).reduce((all, [a, date]) => all.assignments[a] ? setDue(all, a, className, date) : all, f);
+}
+export function renameClassInRules(f: GradebookRules, from: string, to: string): GradebookRules {
+  if (!Object.values(f.assignments).some(r => r.due?.[from] !== undefined)) return f;
+  if (Object.values(f.assignments).some(r => r.due?.[to] !== undefined)) throw new Error(`Due dates already exist for class ${to}.`);
+  return { ...f, assignments: Object.fromEntries(Object.entries(f.assignments).map(([a, r]) => {
+    if (r.due?.[from] === undefined) return [a, r];
+    const { [from]: date, ...others } = r.due; return [a, { ...r, due: { ...others, [to]: date } }];
+  })) };
 }
 export function renameInRules(f: GradebookRules, from: string, to: string): GradebookRules {
   const name = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).map(([a, x]) => [a === from ? to : a, x]));

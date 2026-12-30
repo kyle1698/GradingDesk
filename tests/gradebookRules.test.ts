@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatProblem, formatProblems, FORMAT_VERSION, isTotalPoints, needsRelease, pickChoices, renameInRules, rulesFromFile, rulesToFile, setChoice, sharedByAll, setCurve, withChoices, withoutChoices, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
+import { formatProblem, formatProblems, FORMAT_VERSION, isTotalPoints, needsRelease, pickChoices, pickDue, renameClassInRules, renameInRules, rulesFromFile, rulesToFile, setChoice, setDue, sharedByAll, setCurve, validDueDate, withChoices, withDue, withoutChoices, withoutDue, totalPoints, validateRules, withAssignment, withoutAssignment, type GradebookRules } from '../src/core/gradebookRules';
 
 const weighted: GradebookRules = { sections: [{ name: 'Homework', weight: 40, combine: 'percentages' }, { name: 'Tests', weight: 60, combine: 'points' }], assignments: { hw1: { section: 'Homework' } } };
 const weights = (...w: number[]) => formatProblem({ sections: w.map((weight, i) => ({ name: `s${i}`, weight, combine: 'points' })), assignments: {} });
@@ -54,9 +54,22 @@ it('checks drop lowest and the late penalty', () => {
 });
 it('the file says which format it is, and a newer one is recognized', () => {
   const file = JSON.parse(JSON.stringify(rulesToFile(weighted))); expect(Object.keys(file)[0]).toBe('version'); expect(file.version).toBe(FORMAT_VERSION); expect(rulesFromFile(file)).toEqual(weighted);
-  expect([FORMAT_VERSION, '0.2.9'].map(needsRelease)).toEqual([null, null]); expect(['0.3.1', '0.10.0', '1.0.0'].map(needsRelease)).toEqual(['0.3.1', '0.10.0', '1.0.0']); for (const bad of ['2', '0.3', '']) expect(() => needsRelease(bad)).toThrow(/version/);
+  expect([FORMAT_VERSION, '0.3.9'].map(needsRelease)).toEqual([null, null]); expect(['0.4.1', '0.10.0', '1.0.0'].map(needsRelease)).toEqual(['0.4.1', '0.10.0', '1.0.0']); for (const bad of ['2', '0.3', '']) expect(() => needsRelease(bad)).toThrow(/version/);
 });
 it('a new assignment starts with the values all the others share', () => {
   const f = (...rules: object[]) => sharedByAll({ ...weighted, assignments: Object.fromEntries(rules.map((r, i) => [`a${i}`, { section: 'Homework', ...r }])) }), both = { missingAs: 0, latePenalty: 10 };
   expect(f(both)).toEqual(both); expect(f(both, both)).toEqual(both); expect(f(both, { ...both, latePenalty: 20 })).toEqual({ missingAs: 0 }); expect(f(both, {})).toEqual({}); expect(f({}, both)).toEqual({}); expect(f({}, {})).toEqual({}); expect(f()).toEqual({});
+});
+it('keeps due dates by class, and checks real calendar dates', () => {
+  for (const date of ['2028-02-29', '2026-12-31', '0001-01-01']) expect(validDueDate(date)).toBe(true);
+  for (const date of ['2026-02-29', '2026-04-31', '2026-13-01', '2026-2-03', '', null]) expect(validDueDate(date)).toBe(false);
+  const dated = setDue(setDue(weighted, 'hw1', 'A', '2027-01-09'), 'hw1', 'B', '2027-01-10');
+  expect(validateRules(JSON.parse(JSON.stringify(dated)))).toEqual(dated); expect(pickDue(dated, 'A')).toEqual({ hw1: '2027-01-09' });
+  expect(renameInRules(dated, 'hw1', 'hw 1').assignments['hw 1'].due).toEqual(dated.assignments.hw1.due);
+  expect(pickDue(renameClassInRules(dated, 'A', 'C'), 'C')).toEqual({ hw1: '2027-01-09' }); expect(() => renameClassInRules(dated, 'A', 'B')).toThrow(/already exist/);
+  expect(withDue(withoutDue(dated, 'A'), 'A', pickDue(dated, 'A'))).toEqual(dated);
+  expect(setDue(setDue(dated, 'hw1', 'A', null), 'hw1', 'B', null).assignments.hw1).toEqual({ section: 'Homework' });
+  for (const date of ['2026-02-29', 'tomorrow']) expect(() => setDue(weighted, 'hw1', 'A', date)).toThrow(/real date/);
+  expect(() => validateRules({ ...weighted, assignments: { hw1: { section: 'Homework', due: { A: 'not a date' } } } })).toThrow(/Invalid gradebook rules/);
+  expect(() => setDue(weighted, 'gone', 'A', '2027-01-09')).toThrow(/Unknown assignment/);
 });

@@ -138,14 +138,14 @@ export function setLate(book: CourseBook, assignment: string, className: string,
   seg.late = late; return book;
 }
 // Everyone in the class lists who hasn't turned it in.
-export function markMissingLate(book: CourseBook, assignment: string): void {
+export function markMissingLate(book: CourseBook, assignment: string, className: string): void {
   assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
-  for (const r of book.rows) if (!r.orphaned && isMissing(r.segments[assignment])) r.segments[assignment].late = true;
+  for (const r of book.rows) if (r.class === className && !r.orphaned && isMissing(r.segments[assignment])) r.segments[assignment].late = true;
 }
-// Every late flag, however it was set and whether or not the work is in.
-export function clearLate(book: CourseBook, assignment: string): void {
+// Every late flag in the class, however it was set and whether or not the work is in.
+export function clearLate(book: CourseBook, assignment: string, className: string): void {
   assert(book.order.includes(assignment), `Unknown assignment: ${assignment}`);
-  for (const r of book.rows) if (r.segments[assignment]) r.segments[assignment].late = false;
+  for (const r of book.rows) if (r.class === className && r.segments[assignment]) r.segments[assignment].late = false;
 }
 
 export function addAssignment(book: CourseBook, assignment: string, questions: Question[], key: KeyDoc): CourseBook {

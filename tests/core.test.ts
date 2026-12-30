@@ -47,6 +47,7 @@ describe('workspace', () => {
   it('class rename targets manifest + folders, collisions detected', () => { const t = classRenameTargets(['hw1','hw2'], 'A', 'B'); expect(t).toHaveLength(3); expect(findCollisions(t, new Set(['assignments/hw1/B']))).toEqual(['assignments/hw1/B']); });
 });
 import { parseCourseGradebook, serializeCourseGradebook, addAssignment, linkClass, upsertGrade, applyManifestReplace, applyKey, pointsLost, recomputeAssignment, renameAssignment, removeAssignment, restoreAssignment, extractClassRows, restoreClassRows, emptyBook, gradedQuestions, markSubmitted, setLate, markMissingLate, clearLate, flagGraded, confirmAllRechecks, syncClass } from '../src/core/courseGradebook';
+import { applyLateEntry, trackLate } from '../src/core/lateHistory';
 describe('courseGradebook', () => {
   it('add/link/upsert, N/A vs blank', () => {
     const b = emptyBook(); addAssignment(b, 'hw1', qs, key);
@@ -121,11 +122,28 @@ describe('courseGradebook', () => {
     let b = emptyBook(); addAssignment(b, 'hw1', qs, key); linkClass(b, 'hw1', 'A', ['1', '2', '3'].map(student_id => ({ student_id, name: 'x' }))); b.rows.push({ class: 'A', student_id: '4', name: 'x', orphaned: false, segments: {} }, { class: 'A', student_id: '5', name: 'x', orphaned: true, segments: { hw1: structuredClone(b.rows[0].segments.hw1) } });
     const pdfs = new Set(['2']), cells = () => { b = parseCourseGradebook(serializeCourseGradebook(markSubmitted(b, (_, id) => pdfs.has(id)))); b.rows[4].orphaned = true; return parseCsv(serializeCourseGradebook(b)).slice(1).map(r => r.slice(7, 9).join()); };
     upsertGrade(b, 'A', '3', 'hw1', { q1: '5' }, qs, key); expect(cells()).toEqual(['no,', 'yes,', 'yes,', 'N/A,', 'no,']); // 3: points without a PDF
-    markMissingLate(b, 'hw1'); expect(cells()).toEqual(['no,yes', 'yes,', 'yes,', 'N/A,', 'no,']); // 5 left the class
+    markMissingLate(b, 'hw1', 'A'); expect(cells()).toEqual(['no,yes', 'yes,', 'yes,', 'N/A,', 'no,']); // 5 left the class
     pdfs.add('1'); expect(cells()[0]).toBe('yes,yes'); // still late once it's in
-    setLate(b, 'hw1', 'A', '1', false); setLate(b, 'hw1', 'A', '2', true); expect(cells().slice(0, 2)).toEqual(['yes,', 'yes,yes']); markMissingLate(b, 'hw1'); clearLate(b, 'hw1'); expect(b.rows.some(r => r.segments.hw1?.late)).toBe(false); // however it was set
+    setLate(b, 'hw1', 'A', '1', false); setLate(b, 'hw1', 'A', '2', true); expect(cells().slice(0, 2)).toEqual(['yes,', 'yes,yes']); markMissingLate(b, 'hw1', 'A'); clearLate(b, 'hw1', 'A'); expect(b.rows.some(r => r.segments.hw1?.late)).toBe(false); // however it was set
     expect(() => setLate(b, 'hw1', 'A', '4', true)).toThrow(/wasn't given/); expect(() => upsertGrade(b, 'A', '4', 'hw1', { q1: '1' }, qs, key)).toThrow(/wasn't given/);
     pdfs.add('4'); expect(cells()[3]).toBe('yes,'); upsertGrade(b, 'A', '4', 'hw1', { q1: '1' }, qs, key); // turning in N/A work makes it theirs
+  });
+  it('bulk late actions and their undo stay in the selected class', () => {
+    const b = emptyBook(); addAssignment(b, 'hw1', qs, key);
+    linkClass(b, 'hw1', 'A', ['1', '2'].map(student_id => ({ student_id, name: 'x' }))); linkClass(b, 'hw1', 'B', [{ student_id: '3', name: 'x' }]);
+    const flag = (cls: string, id: string) => b.rows.find(r => r.class === cls && r.student_id === id)!.segments.hw1.late;
+    setLate(b, 'hw1', 'A', '2', true); setLate(b, 'hw1', 'B', '3', true); // individually set before the bulk action
+    const marked = trackLate(b, { course: 'c', assignment: 'hw1', className: 'A', label: 'mark' }, () => { markMissingLate(b, 'hw1', 'A'); })!;
+    expect([flag('A', '1'), flag('A', '2'), flag('B', '3')]).toEqual([true, true, true]);
+    applyLateEntry(b, marked, 'undo'); expect([flag('A', '1'), flag('A', '2'), flag('B', '3')]).toEqual([false, true, true]);
+    applyLateEntry(b, marked, 'redo'); expect(flag('A', '1')).toBe(true);
+    const cleared = trackLate(b, { course: 'c', assignment: 'hw1', className: 'A', label: 'clear' }, () => { clearLate(b, 'hw1', 'A'); })!;
+    expect([flag('A', '1'), flag('A', '2'), flag('B', '3')]).toEqual([false, false, true]);
+    applyLateEntry(b, cleared, 'undo'); expect([flag('A', '1'), flag('A', '2'), flag('B', '3')]).toEqual([true, true, true]);
+    applyLateEntry(b, cleared, 'redo'); expect([flag('A', '1'), flag('A', '2'), flag('B', '3')]).toEqual([false, false, true]);
+    setLate(b, 'hw1', 'A', '2', true); expect(() => applyLateEntry(b, cleared, 'undo')).toThrow(/have changed since/);
+    expect([flag('A', '1'), flag('A', '2'), flag('B', '3')]).toEqual([false, true, true]); // a mismatch late in the entry changes nothing
+    expect(trackLate(b, { course: 'c', assignment: 'hw1', className: 'B', label: 'none' }, () => { markMissingLate(b, 'hw1', 'B'); })).toBeNull();
   });
   it('questions are always in number order, however they were drawn', () => {
     const at = (id: string) => ({ id, page: 1, region: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } });

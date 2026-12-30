@@ -14,6 +14,7 @@ import type { GradebookView } from '../core/finalGrades';
 import { SectionTag } from './SectionTag';
 import type { SaveScore } from './ScoreDialog';
 import { DefaultWorkspaceDialog } from './DefaultWorkspaceDialog';
+import { DueDateDialog } from './DueDateDialog';
 import type { Tool, View } from './Viewer';
 import { GradingPages } from './GradingPages';
 import type { Stroke } from '../core/marks';
@@ -55,6 +56,8 @@ const errorText = (e: any) => String(e?.message ?? e).replace(/^Error invoking r
 const WHOLE: Region = { x: 0, y: 0, width: 1, height: 1 };
 const grow = (r: Region, m: number): Region => ({ x: r.x - m, y: r.y - m, width: r.width + 2 * m, height: r.height + 2 * m });
 const isEmpty = (v?: string) => (v ?? '').trim() === '';
+const dueText = (iso: string) => { const [year, month, day] = iso.split('-'); return `${month}/${day}/${year}`; }; // date parts only: no timezone conversion
+const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // Whether a question still has to be visited. Without `only`, both ungraded questions and rechecks count.
 const isDue = (q: Question, points: Record<string, string>, recheck: string[], only?: Queue['only']) => (only !== 'recheck' && isEmpty(points[q.id])) || (only !== 'ungraded' && recheck.includes(q.id));
 
@@ -74,7 +77,7 @@ export default function App() {
   const [ws, setWs] = useState<Workspace>({ path: '', default: '', chosen: true, first: false, recents: [] }); const [askDefault, setAskDefault] = useState(false); const [recentsOpen, setRecentsOpen] = useState(false);
   const [courses, setCourses] = useState<string[]>([]); const [classes, setClasses] = useState<string[]>([]); const [assignments, setAssignments] = useState<string[]>([]);
   const [course, setCourse] = useState(''); const [className, setClassName] = useState(''); const [assignment, setAssignment] = useState('');
-  const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number; toMark: number; late: number; recheck: string[][] }[]>([]); // toMark: missing and not marked late. recheck: per student who needs one, the questions
+  const [linked, setLinked] = useState<{ name: string; gradedCount: number; done: number; total: number; toMark: number; late: number; recheck: string[][]; due: string | null }[]>([]); // toMark: missing and not marked late. recheck: per student who needs one, the questions
   const [bulk, setBulk] = useState<Set<string>>(new Set()); const lastClassIdx = useRef(-1);
   const [questions, setQuestions] = useState<Question[]>([]); const [key, setKey] = useState<KeyDoc>({ maxPoints: {} });
   const [hasKeyPdf, setHasKeyPdf] = useState(false); const [keyImgs, setKeyImgs] = useState<string[]>([]); const [keyPages, setKeyPages] = useState(0); const [keyVersion, setKeyVersion] = useState(0); const [keyOpen, setKeyOpen] = useState(true); const [keySaves, setKeySaves] = useState(0);
@@ -92,7 +95,7 @@ export default function App() {
   const [toOpen, setToOpen] = useState<OpenScore | null>(null); // a score clicked in the gradebook, opened once its assignment has loaded
   const [format, setFormat] = useState<GradebookRules | null>(null);
   const [formatFor, setFormatFor] = useState<{ course: string; isNew: boolean; format: GradebookRules | null; assignments: string[] } | null>(null); // open dialogs
-  const [creating, setCreating] = useState<'class' | 'assignment' | null>(null); const [moving, setMoving] = useState('');
+  const [creating, setCreating] = useState<'class' | 'assignment' | null>(null); const [moving, setMoving] = useState(''); const [dueEditing, setDueEditing] = useState(false);
   const [roster, setRoster] = useState<{ students: ManifestEntry[]; elsewhere: Map<string, string> } | null>(null);
   const [sortBy, setSortBy] = useState<'name' | 'section'>(() => localStorage.getItem('assignmentSort') === 'section' ? 'section' : 'name');
   const [tool, setTool] = useState<Tool>('pen'); const [linkMoves, setLinkMoves] = useState(() => localStorage.getItem('linkMoves') === 'yes'); const [markedCount, setMarkedCount] = useState(0);
@@ -448,7 +451,7 @@ export default function App() {
     if (cls === className) setMarkedCount(await invoke('marked:count', course, assignment, cls));
     note(failed);
   });
-  const toRecheck = linked.flatMap(l => l.recheck), toMark = linked.reduce((s, l) => s + l.toMark, 0), late = linked.reduce((s, l) => s + l.late, 0);
+  const toRecheck = linked.flatMap(l => l.recheck), selectedLinked = linked.find(l => l.name === className), toMark = selectedLinked?.toMark ?? 0, late = selectedLinked?.late ?? 0;
   const confirmAllRechecks = () => change(async () => {
     const ids = questions.map(q => q.id).filter(id => toRecheck.some(r => r.includes(id)));
     if (!confirm(`Keep the points as they are for all ${toRecheck.length} student(s) marked Recheck?\nQuestions: ${ids.join(', ')}`)) return;
@@ -457,15 +460,18 @@ export default function App() {
     setGradeStatus('All rechecks confirmed.');
   });
   // The teacher decides what's late, whenever they like. The flag stays when the work comes in.
-  const byClass = (n: (l: (typeof linked)[number]) => number) => linked.filter(n).map(l => `${l.name}: ${n(l)}`).join('\n');
   const markMissingLate = () => change(async () => {
-    if (!confirm(`Mark ${toMark} student(s) who haven't turned in ${assignment} as late?\n${byClass(l => l.toMark)}\n\nThey still count as missing until it's turned in. Then the late penalty applies.`)) return;
-    await invoke('late:mark-missing', course, assignment); await refreshLinks();
+    if (!confirm(`Mark ${toMark} student(s) in ${className} who haven't turned in ${assignment} as late?\n\nThey still count as missing until it's turned in. Then the late penalty applies.`)) return;
+    await invoke('late:mark-missing', course, assignment, className); await refreshLinks();
   });
   const clearLate = () => change(async () => {
-    if (!confirm(`Clear the late tag from ${late} student(s) in ${assignment}?\n${byClass(l => l.late)}\n\nThis includes work that's already turned in and tags you added yourself.`)) return;
-    await invoke('late:clear', course, assignment); await refreshLinks();
+    if (!confirm(`Clear the late tag from ${late} student(s) in ${className} for ${assignment}?\n\nThis includes work that's already turned in and tags added individually.`)) return;
+    await invoke('late:clear', course, assignment, className); await refreshLinks();
   });
+  const saveDueDate = async (due: string | null): Promise<string | null> => {
+    try { await invoke('due:set', course, assignment, className, due); } catch (e) { return errorText(e); }
+    setLinked(now => now.map(l => l.name === className ? { ...l, due } : l)); setDueEditing(false); return null;
+  };
   const setLate = (late: boolean) => attempt(async () => {
     if (!grading) return; const { className: cls, student: { student_id } } = grading;
     await invoke('late:set', course, assignment, cls, student_id, late);
@@ -544,6 +550,17 @@ export default function App() {
   const greyed = assignment ? new Set(classes.filter(c => !linkedNames.has(c))) : undefined;
   const toLink = [...bulk].filter(c => !linkedNames.has(c)); const toUnlink = [...bulk].filter(c => linkedNames.has(c));
   const loadGrades = (c: string) => attempt(async () => setGrades(c ? await invoke('gradebook:read', c) : null));
+  const lateHistory = (how: 'undo' | 'redo') => attempt(async () => {
+    const r = await invoke(`late:${how}`, course); if (!r) return;
+    setGradeStatus(r.message);
+    setGrading(g => {
+      if (!g || g.className !== r.className || assignment !== r.assignment || !g.student.segment) return g;
+      const change = r.changes.find((c: { student_id: string }) => c.student_id === g.student.student_id); if (!change) return g;
+      return { ...g, student: { ...g.student, segment: { ...g.student.segment!, late: change.late } } };
+    });
+    if (r.assignment === assignment) await refreshLinks(); else await loadCourse(course);
+    if (view === 'gradebook') await loadGrades(course);
+  });
   // Every move between pages goes through here. `at` is set when moving along the trail instead of adding to it.
   const visit = (s: Stop, at?: number) => change(async () => {
     setTrail(t => at === undefined ? { stops: [...t.stops.slice(0, t.at + 1), s], at: t.at + 1 } : { ...t, at }); setView(s.view);
@@ -613,13 +630,16 @@ export default function App() {
     const mod = e.metaKey || e.ctrlKey, field = e.target instanceof HTMLInputElement ? e.target : null;
     if (mod && (e.key === '[' || e.key === ']') || e.altKey && !field && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); step(e.key === '[' || e.key === 'ArrowLeft' ? -1 : 1); return; }
     if (mod && e.key.toLowerCase() === 's' && !e.shiftKey && !e.altKey) { e.preventDefault(); if (view === 'grading' && grading) { if (unsaved.length && !e.repeat) void saveGrades(); } else void flushSave(); return; }
-    const redo = mod && (e.key.toLowerCase() === 'z' && e.shiftKey || e.key === 'y'); if (!redo && !(mod && e.key.toLowerCase() === 'z') || view !== 'grading') return;
-    if (grading) {
+    const redo = mod && (e.key.toLowerCase() === 'z' && e.shiftKey || e.key === 'y'), undo = mod && e.key.toLowerCase() === 'z'; if (!redo && !undo) return;
+    if (view === 'grading' && grading) {
       if (field && lastEdit.current === 'text') return; // the text field undoes its own typing
-      e.preventDefault(); if (redo) redoStroke(); else undoStroke();
-    } else if (keyOpen && hasKeyPdf && !(field && (!field.closest('.key-table') || field.value !== field.defaultValue))) { // half-typed points undo themselves
-      e.preventDefault(); if (redo) stepKey(keyFuture.current, keyPast.current); else stepKey(keyPast.current, keyFuture.current);
+      if (redo ? grading.redo.length : grading.undo.length) { e.preventDefault(); if (redo) redoStroke(); else undoStroke(); return; }
+    } else if (view === 'grading' && keyOpen && hasKeyPdf) {
+      if (field && (!field.closest('.key-table') || field.value !== field.defaultValue)) return; // half-typed points undo themselves
+      if (redo ? keyFuture.current.length : keyPast.current.length) { e.preventDefault(); if (redo) stepKey(keyFuture.current, keyPast.current); else stepKey(keyPast.current, keyFuture.current); return; }
     }
+    if (field) return; // other inputs, including due dates, use their own text undo
+    e.preventDefault(); void lateHistory(redo ? 'redo' : 'undo');
   };
   const leaving = (e: BeforeUnloadEvent) => { void flushSave(); if (unsaved.length || heldRef.current) e.preventDefault(); }; // the main process then asks
   const latest = useRef({ shortcut, step, leaving }); latest.current = { shortcut, step, leaving };
@@ -630,7 +650,7 @@ export default function App() {
     window.addEventListener('beforeunload', leave); window.addEventListener('keydown', key); window.addEventListener('mousedown', mouse); window.addEventListener('mouseup', mouse);
     return () => { window.removeEventListener('beforeunload', leave); window.removeEventListener('keydown', key); window.removeEventListener('mousedown', mouse); window.removeEventListener('mouseup', mouse); };
   }, []);
-  const totalMax = questions.reduce((s, x) => s + (key.maxPoints[x.id] ?? 0), 0);
+  const totalMax = questions.reduce((s, x) => s + (key.maxPoints[x.id] ?? 0), 0), today = localToday();
   const q = grading ? questions[grading.qIndex] : undefined;
   const notNumber = !!q && !/^\s*\d*\.?\d*\s*$/.test(grading!.points[q.id] ?? '');
   return <div className="app">
@@ -656,13 +676,18 @@ export default function App() {
         onRename={(from, to) => change(async () => { await invoke('course:rename', from, to); if (from === course) await showCourse(to); setCourses(await invoke('course:list')); })} />
       <div className="col-handle" onMouseDown={dragColumn(0)} />
       <Column title="Classes" newLabel="class" items={classes} selected={className} width={layout.colWidths[1]} colRef={colRef(1)} disabled={!course}
-        greyed={greyed} bulk={bulk} badge={n => { const l = linked.find(x => x.name === n); return l && <span className={`badge ${l.total > 0 && l.done === l.total ? 'done' : ''}`}>{l.done}/{l.total} graded</span>; }}
+        greyed={greyed} bulk={bulk} badge={n => { const l = linked.find(x => x.name === n); return l && <><span className={`badge ${l.total > 0 && l.done === l.total ? 'done' : ''}`}>{l.done}/{l.total} graded</span>{l.due && <span className={`badge ${l.due < today ? 'warn' : 'done'}`} title={`Due ${dueText(l.due)}`}>{dueText(l.due)}</span>}</>; }}
         rowAction={assignment ? n => linkedNames.has(n) ? { label: '✕', onClick: () => unlink([n]) } : { label: '+', className: 'link-btn', onClick: () => link([n]) } : undefined}
         onSelect={classRowClick}
         onNew={() => setCreating('class')}
         onDelete={n => { if (confirm(`Move class ${n}, its student PDFs and all its grades to the trash?`)) void change(async () => { await invoke('class:delete', course, n); clearBulk(); await loadCourse(course); if (n === className) await showClass(''); await loadAssignment(course, assignment); }); }}
         onRename={(from, to) => change(async () => { await invoke('class:rename', course, from, to); clearBulk(); await loadCourse(course); await loadAssignment(course, assignment); if (from === className) await showClass(to); })}
-        extra={<>{assignment && toLink.length > 0 && <button onClick={() => link(toLink)}>Link {toLink.length}</button>}{assignment && toUnlink.length > 0 && <button onClick={() => unlink(toUnlink)}>Unlink {toUnlink.length}</button>}</>} />
+        extra={<>
+          <button disabled={!assignment || !selectedLinked} title={!assignment ? 'Select an assignment' : !selectedLinked ? 'Select a linked class' : ''} onClick={() => setDueEditing(true)}>{selectedLinked?.due ? 'Edit due date' : 'Add due date'}</button>
+          {assignment && toLink.length > 0 && <button onClick={() => link(toLink)}>Link {toLink.length}</button>}{assignment && toUnlink.length > 0 && <button onClick={() => unlink(toUnlink)}>Unlink {toUnlink.length}</button>}
+          {toMark > 0 && <button title={`Everyone in ${className} who hasn't turned it in`} onClick={markMissingLate} disabled={uploading}>Mark missing as late ({toMark})</button>}
+          {late > 0 && <button title={`Every late tag in ${className}, including tags added individually`} onClick={clearLate} disabled={uploading}>Clear late tags ({late})</button>}
+        </>} />
       <div className="col-handle" onMouseDown={dragColumn(1)} />
       <Column title="Assignments" newLabel="assignment" items={sortAssignments(assignments, format, inSections ? sortBy : 'name')} selected={assignment} width={layout.colWidths[2]} colRef={colRef(2)} disabled={!course} badge={sectionTag}
         onSelect={a => change(() => showAssignment(a))}
@@ -699,8 +724,6 @@ export default function App() {
           <button title="Every question of every student, including those already graded" onClick={() => change(() => gradeAll(gradeOrder))} disabled={!!keyProblem || uploading || !linked.length}>Grade all</button>
           {toRecheck.length > 0 && <button title="Only questions that changed after they were graded" onClick={() => change(() => nextInQueue({ classes: gradeOrder, only: 'recheck' }))} disabled={!!keyProblem || uploading}>Recheck ({toRecheck.length})</button>}
           {toRecheck.length > 0 && <button title="Accept the points as they are, for key changes that don't affect grades" onClick={confirmAllRechecks} disabled={uploading}>Confirm all rechecks</button>}
-          {toMark > 0 && <button title="Everyone who hasn't turned it in, in every linked class" onClick={markMissingLate} disabled={uploading}>Mark all missing as late ({toMark})</button>}
-          {late > 0 && <button title="Every late tag on this assignment, in every linked class" onClick={clearLate} disabled={uploading}>Clear late tags ({late})</button>}
           {markedCount > 0 && <button onClick={openMarked}>Marked PDFs ({markedCount})</button>}</div>
       </div>
     </div>}
@@ -747,6 +770,7 @@ export default function App() {
       </section>}
     </div>
     </div>
+    {dueEditing && selectedLinked && <DueDateDialog className={className} assignment={assignment} due={selectedLinked.due} onSave={saveDueDate} onClose={() => setDueEditing(false)} />}
     {askDefault && <DefaultWorkspaceDialog path={ws.default} chosen={ws.chosen} first={ws.first} onUse={openDefault} onPick={pickDefault} onClose={() => setAskDefault(false)} />}
     {formatFor && <GradeFormatDialog {...formatFor} taken={courses} onSave={saveFormat} onClose={() => setFormatFor(null)} />}
     {creating && <NewDialog kind={creating} pickCsv={pickCsv} taken={creating === 'class' ? classes : assignments} sections={creating === 'assignment' && inSections ? format.sections : []} onSave={create} onClose={() => setCreating(null)} />}

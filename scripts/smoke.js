@@ -36,9 +36,10 @@ async function run(w) {
     await click('Use this folder'); await until(`!document.querySelector('dialog[open]')`, 'the question closing'); assert(fs.existsSync(path.join(home, 'GradingDesk')));
   });
   await step('set up a course', async () => {
-    await api('course:create', 'Math 101', both); await api('class:create', 'Math 101', 'Period 1');
+    await api('course:create', 'Math 101', both); await api('class:create', 'Math 101', 'Period 1'); await api('class:create', 'Math 101', 'Period 2');
     await api('manifest:replace', 'Math 101', 'Period 1', 'student_id,name\r\n001,Ann\r\n002,Bob\r\n'); // Windows line endings
-    await api('assignment:create', 'Math 101', 'Homework 1', 'Homework'); await api('assignment:link', 'Math 101', 'Homework 1', 'Period 1');
+    await api('manifest:replace', 'Math 101', 'Period 2', 'student_id,name\r\n003,Cal\r\n');
+    await api('assignment:create', 'Math 101', 'Homework 1', 'Homework'); await api('assignment:link', 'Math 101', 'Homework 1', 'Period 1'); await api('assignment:link', 'Math 101', 'Homework 1', 'Period 2');
     await api('key:upload-pdf', await pdf('key.pdf', 'Key'), 'Math 101', 'Homework 1'); assert.equal(await api('key:save', 'Math 101', 'Homework 1', key), null);
   });
   await step('upload and grade', async () => {
@@ -47,24 +48,35 @@ async function run(w) {
     await api('marked:write', 'Math 101', 'Homework 1', 'Period 1', '001'); assert(fs.existsSync(at('assignments', 'Homework 1', 'Period 1', 'marked', '001_marked.pdf')));
     const view = await api('gradebook:read', 'Math 101'); assert.equal(view.students[0].final, 75); assert.equal(view.students[1].scores['Homework 1'].status, 'Missing');
   });
-  await step('late, dropped and edited grades', async () => {
+  await step('late is class-scoped and undoable; due dates persist', async () => {
     const bob = async () => (await api('gradebook:read', 'Math 101')).students[1], cells = id => grades().split(/\r?\n/).find(l => l.includes(`"${id}"`)).split(',').slice(-3).join();
     assert.match(grades(), /"q_Homework 1_q1_5pts","q_Homework 1_q2_5pts","Homework 1_total_10pts"/); assert.equal(cells('001'), '"yes","",""');
-    await api('late:mark-missing', 'Math 101', 'Homework 1'); assert.equal(cells('002'), '"no","yes",""'); assert.equal(cells('001'), '"yes","",""');
-    await api('late:clear', 'Math 101', 'Homework 1'); assert.equal(cells('002'), '"no","",""');
+    await api('due:set', 'Math 101', 'Homework 1', 'Period 1', '2999-01-09'); await api('due:set', 'Math 101', 'Homework 1', 'Period 2', '2000-01-10');
+    const linked = await api('assignment:linked', 'Math 101', 'Homework 1'); assert.equal(linked.find(l => l.name === 'Period 1').due, '2999-01-09'); assert.equal(linked.find(l => l.name === 'Period 2').due, '2000-01-10');
+    await api('late:mark-missing', 'Math 101', 'Homework 1', 'Period 1'); assert.equal(cells('002'), '"no","yes",""'); assert.equal(cells('001'), '"yes","",""'); assert.equal(cells('003'), '"no","",""');
+    await api('late:undo', 'Math 101'); assert.equal(cells('002'), '"no","",""'); await api('late:redo', 'Math 101'); assert.equal(cells('002'), '"no","yes",""');
+    await api('late:clear', 'Math 101', 'Homework 1', 'Period 1'); assert.equal(cells('002'), '"no","",""'); assert.equal(cells('003'), '"no","",""');
+    await api('late:undo', 'Math 101'); assert.equal(cells('002'), '"no","yes",""'); await api('late:redo', 'Math 101'); assert.equal(cells('002'), '"no","",""');
     await api('score:set', 'Math 101', 'Homework 1', 'Period 1', '002', true, { grade: 60 }); assert.equal((await bob()).final, 60);
     await api('score:set', 'Math 101', 'Homework 1', 'Period 1', '002', false, { dropped: true }); assert.equal((await bob()).final, null); assert.equal(cells('002'), '"no","",""');
+    await api('late:undo', 'Math 101'); assert.equal(cells('002'), '"no","yes",""'); assert.equal((await bob()).final, null); // the drop choice isn't undone
+    await api('score:set', 'Math 101', 'Homework 1', 'Period 1', '002', false, { dropped: true });
   });
   await step('rename, delete and restore', async () => {
-    await api('class:rename', 'Math 101', 'Period 1', 'Block A'); await api('assignment:rename', 'Math 101', 'Homework 1', 'HW 1'); await api('assignment:delete', 'Math 101', 'HW 1');
+    await api('class:rename', 'Math 101', 'Period 1', 'Block A'); await api('assignment:rename', 'Math 101', 'Homework 1', 'HW 1');
+    const renamed = await api('assignment:linked', 'Math 101', 'HW 1'); assert.equal(renamed.find(l => l.name === 'Block A').due, '2999-01-09');
+    await api('assignment:delete', 'Math 101', 'HW 1');
     const [entry] = await api('trash:list'); await api('trash:restore', entry); const { students } = await api('gradebook:read', 'Math 101'); assert.equal(students[0].final, 75); assert.equal(students[1].scores['HW 1'].dropped, 'teacher');
+    const restored = await api('assignment:linked', 'Math 101', 'HW 1'); assert.equal(restored.find(l => l.name === 'Block A').due, '2999-01-09'); assert.equal(restored.find(l => l.name === 'Period 2').due, '2000-01-10');
+    await api('class:delete', 'Math 101', 'Block A'); const [classEntry] = await api('trash:list'); await api('trash:restore', classEntry);
+    const roundTrip = await api('assignment:linked', 'Math 101', 'HW 1'); assert.equal(roundTrip.find(l => l.name === 'Block A').due, '2999-01-09');
   });
   await step('a course from an older version says so', async () => {
     const old = path.join(home, 'GradingDesk', 'Old'); fs.mkdirSync(path.join(old, 'assignments'), { recursive: true }); fs.writeFileSync(path.join(old, 'gradebook.csv'), 'class,student_id,name\n');
     for (const channel of ['course:rules', 'gradebook:refresh', 'gradebook:read']) assert.match((await call(channel, 'Old')).error, /from before GradingDesk 0\.3\.0/); await api('course:delete', 'Old');
   });
   await step('a course from a newer version is refused, unchanged', async () => {
-    const file = at('gradebook_rules.json'), rules = fs.readFileSync(file, 'utf8'), before = grades(); assert.equal(JSON.parse(rules).version, '0.3.0'); fs.writeFileSync(file, JSON.stringify({ version: '9.0.0', new: 'shape' }));
+    const file = at('gradebook_rules.json'), rules = fs.readFileSync(file, 'utf8'), before = grades(); assert.equal(JSON.parse(rules).version, '0.4.0'); fs.writeFileSync(file, JSON.stringify({ version: '9.0.0', new: 'shape' }));
     for (const call1 of [['course:rules'], ['gradebook:refresh'], ['class:create', 'C'], ['course:set-rules', both], ['grade:save', 'HW 1', 'Block A', '001', { q1: '1' }]]) assert.match((await call(call1[0], 'Math 101', ...call1.slice(1))).error ?? `${call1[0]} worked`, /needs GradingDesk 9\.0\.0 or later/);
     assert.equal(grades(), before); assert(!fs.existsSync(at('manifests', 'C.csv'))); fs.writeFileSync(file, rules);
   });
@@ -81,7 +93,12 @@ async function run(w) {
   await step('screens open', async () => {
     w.webContents.reload(); await wait(1500);
     for (const name of ['Math 101', 'Block A', 'HW 1']) { await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent === ${JSON.stringify(name)})`, name); await click(name); }
-    await until(`/Valid/.test(document.querySelector('.assignment-bar')?.innerText ?? '')`, 'a valid key'); await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent.startsWith('001'))`, 'the student'); await click('001');
+    await until(`/Valid/.test(document.querySelector('.assignment-bar')?.innerText ?? '')`, 'a valid key'); assert.equal(await js(`document.querySelectorAll('.assignment-bar input[type="date"]').length`), 0);
+    await until(`document.querySelector('.navigator').innerText.includes('01/09/2999') && document.querySelector('.navigator').innerText.includes('01/10/2000')`, 'due-date badges');
+    assert(await js(`(() => { const rows = [...document.querySelectorAll('.col-list')][1].querySelectorAll('li'); return rows[0].querySelector('.badge.done')?.textContent === '01/09/2999' && rows[1].querySelector('.badge.warn')?.textContent === '01/10/2000'; })()`), 'future due dates are green and past ones orange');
+    await click('Edit due date'); await until(`document.querySelector('dialog[open] input[type="date"]')?.value === '2999-01-09'`, 'the due-date dialog'); await click('Save'); await until(`!document.querySelector('dialog[open]')`, 'the due-date dialog closing');
+    await until(`[...document.querySelectorAll('.navigator button')].some(b => b.textContent.startsWith('Mark missing as late'))`, 'the class late button');
+    await until(`[...document.querySelectorAll('.row-btn')].some(b => b.textContent.startsWith('001'))`, 'the student'); await click('001');
     await until(`document.querySelectorAll('.viewer canvas').length >= 2`, 'the student and key pages'); await wait(500);
     const shot = process.env.SMOKE_SHOT || path.join(os.tmpdir(), 'smoke.png'); fs.writeFileSync(shot, (await w.webContents.capturePage()).toPNG()); console.log('screenshot', shot);
   });

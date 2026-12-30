@@ -23,6 +23,7 @@ Once a student's work is fully graded, *Marked PDFs* has a copy with your marks 
 
 - Student PDFs must be the same worksheet as the key, with the pages in the same order. Tilted or skewed scans are straightened for you.
 - A student can only be in one class per course.
+- Due dates can be set separately for each class and assignment. Late tags are set or cleared for the selected class, and late changes can be undone.
 - If a key or a student's PDF changes after grading, the affected questions are tagged *Recheck*.
 
 ## Your files
