@@ -115,4 +115,8 @@ npm run smoke   # a whole grading session with made-up students, no visible wind
 npm start       # launch (downloads Electron the first time)
 ```
 
+In an agent sandbox, use this instead of `npm run smoke`, then look at the screenshot (Claude Code: start it with `nonet`, see your global rules):
+`npx electron --no-sandbox --disable-gpu scripts/smoke.js`
+It saves the screenshot to `smoke.png` in the temp folder. Set `SMOKE_SHOT=dist-electron/smoke.png` if you can't open files there.
+
 Unit tests cover `src/core` only, so run the app for anything else. Test with 2+ graded assignments: single-assignment tests hid a column-order bug. Screenshot: `node scripts/seed-demo.mjs /tmp/gd` then `GRADINGDESK_SCREENSHOT=/tmp/gd.png npx electron . --user-data-dir=/tmp/gd`.
